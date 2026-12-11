@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: transparent;
+    overflow: hidden;
+  }
+  .wrapper {
+    position: relative;
+    width: 100%;
+    border-radius: 12px;
+    overflow: hidden;
+    border: 1px solid #E2E8F0;
+    background: #0F172A;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    touch-action: none; /* Penting agar layar HP tidak ikut scroll saat menggeser titik */
+    cursor: grab;
+  }
+  canvas.dragging {
+    cursor: grabbing;
+  }
+  .hint {
+    background: #F8FAFC;
+    color: #475569;
+    font-size: 12px;
+    text-align: center;
+    padding: 6px 10px;
+    border-top: 1px solid #E2E8F0;
+  }
+</style>
+</head>
+<body>
+  <div class="wrapper">
+    <canvas id="canvas"></canvas>
+    <div class="hint">👆 Geser (drag & drop) titik <b>T1 (Atas)</b>, <b>T2 (Tengah)</b>, atau <b>T3 (Bawah)</b> tepat ke cairan minyak</div>
+  </div>
+
+<script>
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d");
+
+  let img = new Image();
+  let imgLoaded = false;
+  let lastImgB64 = "";
+  let points = [
+    [50, 25], // T1 Atas
+    [50, 50], // T2 Tengah
+    [50, 75]  // T3 Bawah
+  ];
+  let draggingIdx = -1;
+
+  const COLORS = ["#EF4444", "#10B981", "#3B82F6"]; // Merah, Hijau, Biru
+  const LABELS = ["T1", "T2", "T3"];
+
+  function sendMessage(type, data = {}) {
+    window.parent.postMessage({ isStreamlitMessage: true, type, ...data }, "*");
+  }
+
+  function updateFrameHeight() {
+    const h = document.body.scrollHeight;
+    if (h > 0) sendMessage("streamlit:setFrameHeight", { height: h + 4 });
+  }
+
+  function draw() {
+    if (!imgLoaded) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    // Garis penghubung tipis antar titik (membantu lihat posisi atas-tengah-bawah)
+    ctx.save();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.5)";
+    ctx.lineWidth = Math.max(1.5, canvas.width * 0.003);
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    points.forEach((pt, i) => {
+      const px = (pt[0] / 100) * canvas.width;
+      const py = (pt[1] / 100) * canvas.height;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+    ctx.restore();
+
+    const r = Math.max(12, canvas.width * 0.032);
+    const fontSize = Math.max(12, Math.round(canvas.width * 0.03));
+
+    points.forEach((pt, idx) => {
+      const px = (pt[0] / 100) * canvas.width;
+      const py = (pt[1] / 100) * canvas.height;
+      const isActive = idx === draggingIdx;
+
+      // Lingkaran luar putih
+      ctx.beginPath();
+      ctx.arc(px, py, isActive ? r * 1.25 : r, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255, 255, 255, 0.22)";
+      ctx.fill();
+      ctx.lineWidth = Math.max(3, canvas.width * 0.007);
+      ctx.strokeStyle = "#FFFFFF";
+      ctx.stroke();
+
+      // Lingkaran warna titik
+      ctx.beginPath();
+      ctx.arc(px, py, isActive ? r * 1.05 : r * 0.82, 0, Math.PI * 2);
+      ctx.lineWidth = Math.max(2.5, canvas.width * 0.006);
+      ctx.strokeStyle = COLORS[idx];
+      ctx.stroke();
+
+      // Titik bidik tengah
+      ctx.beginPath();
+      ctx.arc(px, py, Math.max(2.5, r * 0.18), 0, Math.PI * 2);
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fill();
+
+      // Badge label T1/T2/T3
+      ctx.font = `bold ${fontSize}px sans-serif`;
+      const text = LABELS[idx];
+      const padX = 6, padY = 3;
+      const textW = ctx.measureText(text).width;
+      const bx = Math.min(canvas.width - textW - padX * 2 - 4, px + r + 5);
+      const by = Math.max(fontSize + 4, py - r * 0.2);
+
+      ctx.fillStyle = COLORS[idx];
+      ctx.beginPath();
+      ctx.roundRect(bx, by - fontSize, textW + padX * 2, fontSize + padY * 2, 5);
+      ctx.fill();
+
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillText(text, bx + padX, by + padY - 2);
+    });
+  }
+
+  function getClientCoords(e) {
+    if (e.touches && e.touches.length > 0) {
+      return { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    }
+    return { x: e.clientX, y: e.clientY };
+  }
+
+  function startDrag(e) {
+    if (!imgLoaded) return;
+    const rect = canvas.getBoundingClientRect();
+    const { x, y } = getClientCoords(e);
+    const clickX = x - rect.left;
+    const clickY = y - rect.top;
+
+    // Cari titik terdekat dalam radius 34px (nyaman untuk jari di HP)
+    let closest = -1;
+    let minDist = 34;
+    points.forEach((pt, idx) => {
+      const px = (pt[0] / 100) * rect.width;
+      const py = (pt[1] / 100) * rect.height;
+      const dist = Math.hypot(clickX - px, clickY - py);
+      if (dist < minDist) {
+        minDist = dist;
+        closest = idx;
+      }
+    });
+
+    if (closest !== -1) {
+      draggingIdx = closest;
+      canvas.classList.add("dragging");
+      e.preventDefault();
+      draw();
+    }
+  }
+
+  function moveDrag(e) {
+    if (draggingIdx === -1) return;
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const { x, y } = getClientCoords(e);
+
+    let xPct = ((x - rect.left) / rect.width) * 100;
+    let yPct = ((y - rect.top) / rect.height) * 100;
+
+    xPct = Math.max(2, Math.min(98, xPct));
+    yPct = Math.max(2, Math.min(98, yPct));
+
+    points[draggingIdx] = [Math.round(xPct * 10) / 10, Math.round(yPct * 10) / 10];
+    draw();
+  }
+
+  function endDrag() {
+    if (draggingIdx === -1) return;
+    draggingIdx = -1;
+    canvas.classList.remove("dragging");
+    draw();
+    // Kirim koordinat baru ke Python Streamlit saat dilepas
+    sendMessage("streamlit:setComponentValue", { value: points, dataType: "json" });
+  }
+
+  // Event Mouse (Laptop)
+  canvas.addEventListener("mousedown", startDrag);
+  window.addEventListener("mousemove", moveDrag);
+  window.addEventListener("mouseup", endDrag);
+
+  // Event Touch (HP)
+  canvas.addEventListener("touchstart", startDrag, { passive: false });
+  window.addEventListener("touchmove", moveDrag, { passive: false });
+  window.addEventListener("touchend", endDrag);
+  window.addEventListener("touchcancel", endDrag);
+  window.addEventListener("resize", updateFrameHeight);
+
+  // Terima data dari Python Streamlit
+  window.addEventListener("message", (event) => {
+    if (event.data && event.data.type === "streamlit:render") {
+      const args = event.data.args || {};
+      if (args.points && draggingIdx === -1) {
+        points = args.points.map((p) => [p[0], p[1]]);
+      }
+      if (args.image_b64 && args.image_b64 !== lastImgB64) {
+        lastImgB64 = args.image_b64;
+        imgLoaded = false;
+        img.onload = () => {
+          canvas.width = img.width;
+          canvas.height = img.height;
+          imgLoaded = true;
+          draw();
+          setTimeout(updateFrameHeight, 50);
+        };
+        img.src = "data:image/jpeg;base64," + args.image_b64;
+      } else if (imgLoaded) {
+        draw();
+        updateFrameHeight();
+      }
+    }
+  });
+
+  // Beritahu Streamlit bahwa komponen siap
+  sendMessage("streamlit:componentReady", { apiVersion: 1 });
+</script>
+</body>
+</html>
