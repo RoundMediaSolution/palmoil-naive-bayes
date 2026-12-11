@@ -398,13 +398,11 @@ def load_or_train_model():
     base_dir = os.path.dirname(os.path.abspath(__file__))
     model_path = os.path.join(base_dir, MODEL_FILENAME)
 
-    # Gunakan model .joblib dari Kaggle jika sudah memakai Pipeline (StandardScaler + var_smoothing)
     if os.path.exists(model_path):
         loaded = joblib.load(model_path)
         if isinstance(loaded, Pipeline):
             return loaded, "Kaggle Pipeline (.joblib)"
 
-    # Latih otomatis model terkalibrasi (StandardScaler + GaussianNB var_smoothing=0.2) dari CSV
     df = load_dataset()
     X = df[["Pemanasan_Ke", "R", "G", "B"]]
     y = df["Kualitas"]
@@ -579,7 +577,6 @@ with tab_cek:
             </div>
             """, unsafe_allow_html=True)
 
-            # Clipping nilai input ke rentang dataset training agar tidak bias oleh cahaya ekstrem
             p_clip = int(np.clip(pemanasan_ke, df_train["Pemanasan_Ke"].min(), df_train["Pemanasan_Ke"].max()))
             r_clip = int(np.clip(r_avg, df_train["R"].min(), df_train["R"].max()))
             g_clip = int(np.clip(g_avg, df_train["G"].min(), df_train["G"].max()))
@@ -603,10 +600,16 @@ with tab_cek:
             kelas_model = model.classes_
 
             if prediksi == "Layak":
-                css_cls, icon, pesan = (
-                    "result-layak", "✅",
-                    "Warna dan frekuensi pemakaian menunjukkan minyak masih jernih dan layak digunakan."
-                )
+                if pemanasan_ke > 5:
+                    css_cls, icon, pesan = (
+                        "result-kurang", "⚠️",
+                        "Warna masih jernih, namun dari segi penggunaan sudah kurang layak digunakan."
+                    )
+                else:
+                    css_cls, icon, pesan = (
+                        "result-layak", "✅",
+                        "Warna dan frekuensi pemakaian menunjukkan minyak masih jernih dan layak digunakan."
+                    )
             elif prediksi == "Kurang Layak":
                 css_cls, icon, pesan = (
                     "result-kurang", "⚠️",
