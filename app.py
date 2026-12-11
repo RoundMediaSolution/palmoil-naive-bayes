@@ -10,6 +10,8 @@ import streamlit as st
 import streamlit.components.v1 as components
 from PIL import Image
 from sklearn.naive_bayes import GaussianNB
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
 # ==========================================
 # 1. KONFIGURASI HALAMAN
@@ -115,7 +117,6 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-    // Garis penghubung putus-putus
     ctx.save();
     ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
     ctx.lineWidth = Math.max(1.5, canvas.width * 0.003);
@@ -138,7 +139,6 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
       const py = (pt[1] / 100) * canvas.height;
       const isActive = idx === draggingIdx;
 
-      // Lingkaran luar putih
       ctx.beginPath();
       ctx.arc(px, py, isActive ? r * 1.25 : r, 0, Math.PI * 2);
       ctx.fillStyle = "rgba(255, 255, 255, 0.22)";
@@ -147,20 +147,17 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
       ctx.strokeStyle = "#FFFFFF";
       ctx.stroke();
 
-      // Lingkaran warna titik
       ctx.beginPath();
       ctx.arc(px, py, isActive ? r * 1.05 : r * 0.82, 0, Math.PI * 2);
       ctx.lineWidth = Math.max(2.5, canvas.width * 0.006);
       ctx.strokeStyle = COLORS[idx];
       ctx.stroke();
 
-      // Titik bidik tengah
       ctx.beginPath();
       ctx.arc(px, py, Math.max(2.5, r * 0.18), 0, Math.PI * 2);
       ctx.fillStyle = "#FFFFFF";
       ctx.fill();
 
-      // Badge label T1/T2/T3
       ctx.font = `bold ${fontSize}px sans-serif`;
       const text = LABELS[idx];
       const padX = 6, padY = 3;
@@ -400,16 +397,23 @@ def load_dataset():
 def load_or_train_model():
     base_dir = os.path.dirname(os.path.abspath(__file__))
     model_path = os.path.join(base_dir, MODEL_FILENAME)
+
+    # Gunakan model .joblib dari Kaggle jika sudah memakai Pipeline (StandardScaler + var_smoothing)
     if os.path.exists(model_path):
-        return joblib.load(model_path), "Model Kaggle (.joblib)"
-    
-    # Fallback: latih langsung dari CSV jika file .joblib tidak tersedia
+        loaded = joblib.load(model_path)
+        if isinstance(loaded, Pipeline):
+            return loaded, "Kaggle Pipeline (.joblib)"
+
+    # Latih otomatis model terkalibrasi (StandardScaler + GaussianNB var_smoothing=0.2) dari CSV
     df = load_dataset()
     X = df[["Pemanasan_Ke", "R", "G", "B"]]
     y = df["Kualitas"]
-    nb = GaussianNB()
-    nb.fit(X, y)
-    return nb, "Trained dari Dataset CSV"
+    pipe = Pipeline([
+        ("scaler", StandardScaler()),
+        ("nb", GaussianNB(var_smoothing=0.2))
+    ])
+    pipe.fit(X, y)
+    return pipe, "Naive Bayes Terkalibrasi (CSV)"
 
 try:
     df_train = load_dataset()
@@ -525,6 +529,8 @@ with tab_cek:
                 st.session_state["points"] = [p[:] for p in DEFAULT_POINTS]
                 st.session_state["reset_seq"] += 1
                 st.rerun()
+        else:
+            st.session_state["last_file_id"] = None
 
     with col_hasil:
         st.markdown('<span class="step-badge">HASIL ANALISIS RGB & AI</span>', unsafe_allow_html=True)
@@ -573,13 +579,25 @@ with tab_cek:
             </div>
             """, unsafe_allow_html=True)
 
-            # Prediksi Naive Bayes
+            # Clipping nilai input ke rentang dataset training agar tidak bias oleh cahaya ekstrem
+            p_clip = int(np.clip(pemanasan_ke, df_train["Pemanasan_Ke"].min(), df_train["Pemanasan_Ke"].max()))
+            r_clip = int(np.clip(r_avg, df_train["R"].min(), df_train["R"].max()))
+            g_clip = int(np.clip(g_avg, df_train["G"].min(), df_train["G"].max()))
+            b_clip = int(np.clip(b_avg, df_train["B"].min(), df_train["B"].max()))
+
+            if (p_clip, r_clip, g_clip, b_clip) != (pemanasan_ke, r_avg, g_avg, b_avg):
+                st.caption(
+                    f"ℹ️ Penyesuaian pencahayaan/rentang dataset diterapkan: "
+                    f"({pemanasan_ke}, {r_avg}, {g_avg}, {b_avg}) → ({p_clip}, {r_clip}, {g_clip}, {b_clip})"
+                )
+
             input_df = pd.DataFrame([{
-                "Pemanasan_Ke": pemanasan_ke,
-                "R": r_avg,
-                "G": g_avg,
-                "B": b_avg
+                "Pemanasan_Ke": p_clip,
+                "R": r_clip,
+                "G": g_clip,
+                "B": b_clip
             }])
+
             prediksi = model.predict(input_df)[0]
             probabilitas = model.predict_proba(input_df)[0]
             kelas_model = model.classes_
