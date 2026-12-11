@@ -1,11 +1,19 @@
-import streamlit as st
-import pandas as pd
-import numpy as np
+import os
+import io
+import base64
+import tempfile
 import joblib
-from PIL import Image, ImageDraw
+import numpy as np
+import pandas as pd
 import plotly.express as px
+import streamlit as st
+import streamlit.components.v1 as components
+from PIL import Image
+from sklearn.naive_bayes import GaussianNB
 
-# --- KONFIGURASI HALAMAN ---
+# ==========================================
+# 1. KONFIGURASI HALAMAN
+# ==========================================
 st.set_page_config(
     page_title="PalmOil AI | Cek Kualitas Minyak Goreng",
     page_icon="🫒",
@@ -13,20 +21,284 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
-# --- CUSTOM CSS (RESPONSIF HP & LAPTOP) ---
+CSV_FILENAME = "Simulasi Dataset Naive Bayes - Minyak Goreng Sawit RGB - Dataset_Training.csv"
+MODEL_FILENAME = "model_nb_minyak.joblib"
+DEFAULT_POINTS = [[50.0, 25.0], [50.0, 50.0], [50.0, 75.0]]  # T1 Atas, T2 Tengah, T3 Bawah
+
+# ==========================================
+# 2. KOMPONEN DRAG & DROP (AUTO-SETUP)
+# ==========================================
+DRAGGABLE_HTML = r"""<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: transparent;
+    overflow: hidden;
+  }
+  .wrapper {
+    position: relative;
+    width: 100%;
+    border-radius: 12px;
+    overflow: hidden;
+    border: 1px solid #E2E8F0;
+    background: #0F172A;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    touch-action: none;
+    cursor: grab;
+  }
+  canvas.dragging {
+    cursor: grabbing;
+  }
+  .hint {
+    background: #F8FAFC;
+    color: #475569;
+    font-size: 12px;
+    text-align: center;
+    padding: 7px 10px;
+    border-top: 1px solid #E2E8F0;
+  }
+</style>
+</head>
+<body>
+  <div class="wrapper">
+    <canvas id="canvas"></canvas>
+    <div class="hint">👆 Geser (drag &amp; drop) titik <b>T1 (Atas)</b>, <b>T2 (Tengah)</b>, dan <b>T3 (Bawah)</b> tepat ke cairan minyak</div>
+  </div>
+
+<script>
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d");
+
+  let img = new Image();
+  let imgLoaded = false;
+  let lastImgB64 = "";
+  let points = [[50, 25], [50, 50], [50, 75]];
+  let draggingIdx = -1;
+
+  const COLORS = ["#EF4444", "#10B981", "#3B82F6"];
+  const LABELS = ["T1", "T2", "T3"];
+
+  function sendMessage(type, data = {}) {
+    window.parent.postMessage({ isStreamlitMessage: true, type, ...data }, "*");
+  }
+
+  function updateFrameHeight() {
+    const h = document.body.scrollHeight;
+    if (h > 0) sendMessage("streamlit:setFrameHeight", { height: h + 4 });
+  }
+
+  function drawRoundedRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function draw() {
+    if (!imgLoaded) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    // Garis penghubung putus-putus
+    ctx.save();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
+    ctx.lineWidth = Math.max(1.5, canvas.width * 0.003);
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    points.forEach((pt, i) => {
+      const px = (pt[0] / 100) * canvas.width;
+      const py = (pt[1] / 100) * canvas.height;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+    ctx.restore();
+
+    const r = Math.max(12, canvas.width * 0.032);
+    const fontSize = Math.max(12, Math.round(canvas.width * 0.03));
+
+    points.forEach((pt, idx) => {
+      const px = (pt[0] / 100) * canvas.width;
+      const py = (pt[1] / 100) * canvas.height;
+      const isActive = idx === draggingIdx;
+
+      // Lingkaran luar putih
+      ctx.beginPath();
+      ctx.arc(px, py, isActive ? r * 1.25 : r, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255, 255, 255, 0.22)";
+      ctx.fill();
+      ctx.lineWidth = Math.max(3, canvas.width * 0.007);
+      ctx.strokeStyle = "#FFFFFF";
+      ctx.stroke();
+
+      // Lingkaran warna titik
+      ctx.beginPath();
+      ctx.arc(px, py, isActive ? r * 1.05 : r * 0.82, 0, Math.PI * 2);
+      ctx.lineWidth = Math.max(2.5, canvas.width * 0.006);
+      ctx.strokeStyle = COLORS[idx];
+      ctx.stroke();
+
+      // Titik bidik tengah
+      ctx.beginPath();
+      ctx.arc(px, py, Math.max(2.5, r * 0.18), 0, Math.PI * 2);
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fill();
+
+      // Badge label T1/T2/T3
+      ctx.font = `bold ${fontSize}px sans-serif`;
+      const text = LABELS[idx];
+      const padX = 6, padY = 3;
+      const textW = ctx.measureText(text).width;
+      const bx = Math.min(canvas.width - textW - padX * 2 - 4, px + r + 5);
+      const by = Math.max(fontSize + 4, py - r * 0.2);
+
+      ctx.fillStyle = COLORS[idx];
+      drawRoundedRect(ctx, bx, by - fontSize, textW + padX * 2, fontSize + padY * 2, 5);
+      ctx.fill();
+
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillText(text, bx + padX, by + padY - 2);
+    });
+  }
+
+  function getClientCoords(e) {
+    if (e.touches && e.touches.length > 0) {
+      return { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    }
+    return { x: e.clientX, y: e.clientY };
+  }
+
+  function startDrag(e) {
+    if (!imgLoaded) return;
+    const rect = canvas.getBoundingClientRect();
+    const { x, y } = getClientCoords(e);
+    const clickX = x - rect.left;
+    const clickY = y - rect.top;
+
+    let closest = -1;
+    let minDist = 36;
+    points.forEach((pt, idx) => {
+      const px = (pt[0] / 100) * rect.width;
+      const py = (pt[1] / 100) * rect.height;
+      const dist = Math.hypot(clickX - px, clickY - py);
+      if (dist < minDist) {
+        minDist = dist;
+        closest = idx;
+      }
+    });
+
+    if (closest !== -1) {
+      draggingIdx = closest;
+      canvas.classList.add("dragging");
+      e.preventDefault();
+      draw();
+    }
+  }
+
+  function moveDrag(e) {
+    if (draggingIdx === -1) return;
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const { x, y } = getClientCoords(e);
+
+    let xPct = ((x - rect.left) / rect.width) * 100;
+    let yPct = ((y - rect.top) / rect.height) * 100;
+
+    xPct = Math.max(2, Math.min(98, xPct));
+    yPct = Math.max(2, Math.min(98, yPct));
+
+    points[draggingIdx] = [Math.round(xPct * 10) / 10, Math.round(yPct * 10) / 10];
+    draw();
+  }
+
+  function endDrag() {
+    if (draggingIdx === -1) return;
+    draggingIdx = -1;
+    canvas.classList.remove("dragging");
+    draw();
+    sendMessage("streamlit:setComponentValue", { value: points, dataType: "json" });
+  }
+
+  canvas.addEventListener("mousedown", startDrag);
+  window.addEventListener("mousemove", moveDrag);
+  window.addEventListener("mouseup", endDrag);
+
+  canvas.addEventListener("touchstart", startDrag, { passive: false });
+  window.addEventListener("touchmove", moveDrag, { passive: false });
+  window.addEventListener("touchend", endDrag);
+  window.addEventListener("touchcancel", endDrag);
+  window.addEventListener("resize", updateFrameHeight);
+
+  window.addEventListener("message", (event) => {
+    if (event.data && event.data.type === "streamlit:render") {
+      const args = event.data.args || {};
+      if (args.points && draggingIdx === -1) {
+        points = args.points.map((p) => [p[0], p[1]]);
+      }
+      if (args.image_b64 && args.image_b64 !== lastImgB64) {
+        lastImgB64 = args.image_b64;
+        imgLoaded = false;
+        img.onload = () => {
+          canvas.width = img.width;
+          canvas.height = img.height;
+          imgLoaded = true;
+          draw();
+          setTimeout(updateFrameHeight, 50);
+        };
+        img.src = "data:image/jpeg;base64," + args.image_b64;
+      } else if (imgLoaded) {
+        draw();
+        updateFrameHeight();
+      }
+    }
+  });
+
+  sendMessage("streamlit:componentReady", { apiVersion: 1 });
+</script>
+</body>
+</html>
+"""
+
+@st.cache_resource
+def init_draggable_component():
+    comp_dir = os.path.join(tempfile.gettempdir(), "palmoil_draggable_points")
+    os.makedirs(comp_dir, exist_ok=True)
+    html_path = os.path.join(comp_dir, "index.html")
+    with open(html_path, "w", encoding="utf-8") as f:
+        f.write(DRAGGABLE_HTML)
+    return components.declare_component("draggable_points", path=comp_dir)
+
+draggable_points = init_draggable_component()
+
+# ==========================================
+# 3. CUSTOM CSS (RESPONSIF HP & LAPTOP)
+# ==========================================
 st.markdown("""
 <style>
-    /* Batasi lebar maksimal di desktop agar rapi & tetap pas di HP */
     .block-container {
         max-width: 1080px;
         padding-top: 1.5rem;
         padding-bottom: 3rem;
     }
-
-    /* Hero Header */
     .hero-banner {
         background: linear-gradient(135deg, #F59E0B 0%, #B45309 100%);
-        padding: 1.8rem 1.5rem;
+        padding: 1.6rem 1.5rem;
         border-radius: 16px;
         color: white;
         margin-bottom: 1.5rem;
@@ -34,18 +306,15 @@ st.markdown("""
     }
     .hero-banner h1 {
         margin: 0;
-        font-size: clamp(1.4rem, 3vw, 2.1rem);
+        font-size: clamp(1.35rem, 3vw, 2rem);
         font-weight: 700;
         color: white;
     }
     .hero-banner p {
         margin: 0.4rem 0 0 0;
-        font-size: clamp(0.88rem, 1.5vw, 1rem);
-        opacity: 0.92;
+        font-size: clamp(0.86rem, 1.5vw, 0.98rem);
         color: #FEF3C7;
     }
-
-    /* Card Wrapper */
     .ui-card {
         background-color: #FFFFFF;
         border: 1px solid #E2E8F0;
@@ -63,22 +332,19 @@ st.markdown("""
         padding: 0.2rem 0.65rem;
         border-radius: 999px;
         margin-bottom: 0.5rem;
-        letter-spacing: 0.03em;
     }
-
-    /* Swatch Warna Grid (Responsif 2 kolom di HP, 4 kolom di Desktop) */
     .swatch-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
         gap: 10px;
-        margin-top: 0.8rem;
+        margin-top: 0.5rem;
         margin-bottom: 1rem;
     }
     .swatch-item {
         background: #F8FAFC;
         border: 1px solid #E2E8F0;
         border-radius: 12px;
-        padding: 0.75rem;
+        padding: 0.7rem;
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -89,12 +355,12 @@ st.markdown("""
         border: 1.5px solid #F59E0B;
     }
     .swatch-circle {
-        width: 42px;
-        height: 42px;
+        width: 40px;
+        height: 40px;
         border-radius: 50%;
         border: 2px solid #FFFFFF;
         box-shadow: 0 2px 6px rgba(0,0,0,0.18);
-        margin-bottom: 0.45rem;
+        margin-bottom: 0.4rem;
     }
     .swatch-title {
         font-size: 0.78rem;
@@ -106,71 +372,65 @@ st.markdown("""
         color: #64748B;
         font-family: monospace;
     }
-
-    /* Kartu Hasil Prediksi */
     .result-card {
         border-radius: 14px;
-        padding: 1.3rem;
-        margin-top: 0.5rem;
+        padding: 1.2rem;
+        margin-top: 0.4rem;
         margin-bottom: 1rem;
         border-left: 6px solid;
     }
-    .result-layak {
-        background-color: #ECFDF5;
-        border-color: #10B981;
-        color: #065F46;
-    }
-    .result-kurang {
-        background-color: #FFFBEB;
-        border-color: #F59E0B;
-        color: #92400E;
-    }
-    .result-tidak {
-        background-color: #FEF2F2;
-        border-color: #EF4444;
-        color: #991B1B;
-    }
-    .result-status {
-        font-size: 1.35rem;
-        font-weight: 800;
-        margin: 0.2rem 0 0.4rem 0;
-    }
-    .result-desc {
-        font-size: 0.92rem;
-        margin: 0;
-        line-height: 1.45;
-    }
-
-    /* Rapikan Tab Streamlit */
-    .stTabs [data-baseweb="tab-list"] {
-        gap: 8px;
-    }
-    .stTabs [data-baseweb="tab"] {
-        border-radius: 10px;
-        padding: 8px 16px;
-        font-weight: 600;
-    }
+    .result-layak { background-color: #ECFDF5; border-color: #10B981; color: #065F46; }
+    .result-kurang { background-color: #FFFBEB; border-color: #F59E0B; color: #92400E; }
+    .result-tidak { background-color: #FEF2F2; border-color: #EF4444; color: #991B1B; }
+    .result-status { font-size: 1.3rem; font-weight: 800; margin: 0.2rem 0 0.4rem 0; }
+    .result-desc { font-size: 0.9rem; margin: 0; line-height: 1.45; }
 </style>
 """, unsafe_allow_html=True)
 
-# --- LOAD MODEL & DATASET KAGGLE ---
-@st.cache_resource
-def load_model():
-    return joblib.load("model_nb_minyak.joblib")
-
+# ==========================================
+# 4. LOAD DATASET & MODEL NAIVE BAYES
+# ==========================================
 @st.cache_data
 def load_dataset():
-    return pd.read_csv("Simulasi Dataset Naive Bayes - Minyak Goreng Sawit RGB - Dataset_Training.csv")
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    csv_path = os.path.join(base_dir, CSV_FILENAME)
+    return pd.read_csv(csv_path)
+
+@st.cache_resource
+def load_or_train_model():
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    model_path = os.path.join(base_dir, MODEL_FILENAME)
+    if os.path.exists(model_path):
+        return joblib.load(model_path), "Model Kaggle (.joblib)"
+    
+    # Fallback: latih langsung dari CSV jika file .joblib tidak tersedia
+    df = load_dataset()
+    X = df[["Pemanasan_Ke", "R", "G", "B"]]
+    y = df["Kualitas"]
+    nb = GaussianNB()
+    nb.fit(X, y)
+    return nb, "Trained dari Dataset CSV"
 
 try:
-    model = load_model()
     df_train = load_dataset()
+    model, model_source = load_or_train_model()
 except Exception as e:
-    st.error(f"Gagal memuat model atau dataset: {e}")
-    st.info("Pastikan 'model_nb_minyak.joblib' dan file CSV berada satu folder dengan app.py.")
+    st.error(f"Gagal memuat dataset atau model: {e}")
+    st.info(f"Pastikan file '{CSV_FILENAME}' berada di folder yang sama dengan app.py.")
     st.stop()
 
-# --- FUNGSI BANTU ---
+# ==========================================
+# 5. FUNGSI EKSTRAKSI RGB
+# ==========================================
+def image_to_base64_preview(pil_img, max_width=640):
+    w, h = pil_img.size
+    if w > max_width:
+        new_h = int(h * (max_width / w))
+        pil_img = pil_img.resize((max_width, new_h), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    pil_img.save(buf, format="JPEG", quality=85)
+    return base64.b64encode(buf.getvalue()).decode("utf-8")
+
 def get_rgb_at_point(img_array, x_pct, y_pct, radius=4):
     h, w, _ = img_array.shape
     cx = int((x_pct / 100.0) * (w - 1))
@@ -179,52 +439,41 @@ def get_rgb_at_point(img_array, x_pct, y_pct, radius=4):
     y1, y2 = max(0, cy - radius), min(h, cy + radius + 1)
     patch = img_array[y1:y2, x1:x2]
     r, g, b = np.mean(patch, axis=(0, 1))
-    return int(round(r)), int(round(g)), int(round(b)), cx, cy
+    return int(round(r)), int(round(g)), int(round(b))
 
-def draw_sample_points(pil_img, points_xy):
-    img_copy = pil_img.copy()
-    draw = ImageDraw.Draw(img_copy)
-    r_marker = max(8, int(min(img_copy.size) * 0.025))
-    colors = ["#EF4444", "#10B981", "#3B82F6"]  # Merah, Hijau, Biru
-    
-    for idx, (cx, cy) in enumerate(points_xy):
-        # Lingkaran luar putih agar kontras di gambar gelap/terang
-        draw.ellipse(
-            (cx - r_marker - 2, cy - r_marker - 2, cx + r_marker + 2, cy + r_marker + 2),
-            outline="#FFFFFF", width=3
-        )
-        draw.ellipse(
-            (cx - r_marker, cy - r_marker, cx + r_marker, cy + r_marker),
-            outline=colors[idx], width=3
-        )
-        # Titik tengah kecil
-        draw.ellipse((cx - 2, cy - 2, cx + 2, cy + 2), fill="#FFFFFF")
-        draw.text((cx + r_marker + 6, cy - r_marker), f"T{idx+1}", fill="#FFFFFF")
-    return img_copy
+# ==========================================
+# 6. SESSION STATE
+# ==========================================
+if "points" not in st.session_state:
+    st.session_state["points"] = [p[:] for p in DEFAULT_POINTS]
+if "reset_seq" not in st.session_state:
+    st.session_state["reset_seq"] = 0
+if "last_file_id" not in st.session_state:
+    st.session_state["last_file_id"] = None
 
-# --- HERO HEADER ---
+# ==========================================
+# 7. ANTARMUKA PENGGUNA (UI)
+# ==========================================
 st.markdown("""
 <div class="hero-banner">
     <h1>🫒 PalmOil AI — Deteksi Kualitas Minyak Goreng</h1>
-    <p>Analisis kelayakan minyak goreng sawit berbasis warna RGB (3 titik sampel) & frekuensi pemakaian menggunakan Machine Learning Naive Bayes.</p>
+    <p>Analisis kelayakan minyak goreng sawit berbasis 3 titik sampel warna RGB (drag &amp; drop) &amp; frekuensi pemakaian menggunakan Naive Bayes.</p>
 </div>
 """, unsafe_allow_html=True)
 
-# --- NAVIGASI TAB ---
 tab_cek, tab_data, tab_panduan = st.tabs([
     "🔍 Cek Kualitas Minyak",
     "📊 Analisis Data Kaggle",
     "📖 Panduan Foto"
 ])
 
-# ==========================================
-# TAB 1: CEK KUALITAS MINYAK (UTAMA)
-# ==========================================
+# ------------------------------------------
+# TAB 1: CEK KUALITAS MINYAK
+# ------------------------------------------
 with tab_cek:
-    col_input, col_hasil = st.columns([1, 1.1], gap="large")
+    col_input, col_hasil = st.columns([1, 1.15], gap="large")
 
     with col_input:
-        # Langkah 1: Frekuensi Pemakaian
         st.markdown('<span class="step-badge">LANGKAH 1 • PEMAKAIAN</span>', unsafe_allow_html=True)
         pemanasan_ke = st.number_input(
             "Berapa kali minyak goreng sudah digunakan?",
@@ -232,12 +481,10 @@ with tab_cek:
             max_value=50,
             value=1,
             step=1,
-            help="Isi angka berapa kali minyak ini telah dipakai untuk menggoreng/dipanaskan."
+            help="Isi berapa kali minyak telah dipanaskan/dipakai menggoreng."
         )
 
         st.markdown("---")
-
-        # Langkah 2: Ambil Gambar
         st.markdown('<span class="step-badge">LANGKAH 2 • FOTO MINYAK</span>', unsafe_allow_html=True)
         sumber_foto = st.radio(
             "Pilih sumber gambar:",
@@ -248,67 +495,74 @@ with tab_cek:
 
         uploaded_file = None
         if "Kamera" in sumber_foto:
-            uploaded_file = st.camera_input("Arahkan sampel minyak ke tengah frame")
+            uploaded_file = st.camera_input("Arahkan sampel minyak ke tengah kamera")
         else:
-            uploaded_file = st.file_uploader(
-                "Pilih foto minyak goreng (JPG/PNG)",
-                type=["jpg", "jpeg", "png"]
-            )
-
-        # Pengaturan Posisi 3 Titik (Tersembunyi rapi agar UI tetap bersih di HP)
-        with st.expander("🎯 Sesuaikan Posisi 3 Titik Sampel (Opsional)"):
-            st.caption("Secara default, 3 titik mengambil warna di area tengah foto. Geser jika wadah minyak tidak berada di tengah.")
-            c1, c2, c3 = st.columns(3)
-            with c1:
-                t1_x = st.slider("T1 X%", 5, 95, 38)
-                t1_y = st.slider("T1 Y%", 5, 95, 50)
-            with c2:
-                t2_x = st.slider("T2 X%", 5, 95, 50)
-                t2_y = st.slider("T2 Y%", 5, 95, 50)
-            with c3:
-                t3_x = st.slider("T3 X%", 5, 95, 62)
-                t3_y = st.slider("T3 Y%", 5, 95, 50)
-
-    with col_hasil:
-        st.markdown('<span class="step-badge">LANGKAH 3 • HASIL ANALISIS AI</span>', unsafe_allow_html=True)
+            uploaded_file = st.file_uploader("Pilih foto minyak goreng (JPG/PNG)", type=["jpg", "jpeg", "png"])
 
         if uploaded_file is not None:
+            file_id = getattr(uploaded_file, "file_id", f"{uploaded_file.name}_{uploaded_file.size}")
+            if st.session_state["last_file_id"] != file_id:
+                st.session_state["last_file_id"] = file_id
+                st.session_state["points"] = [p[:] for p in DEFAULT_POINTS]
+
+            st.markdown("---")
+            st.markdown('<span class="step-badge">LANGKAH 3 • GESER 3 TITIK SAMPEL</span>', unsafe_allow_html=True)
+
             image = Image.open(uploaded_file).convert("RGB")
+            img_b64 = image_to_base64_preview(image)
+
+            returned_pts = draggable_points(
+                image_b64=img_b64,
+                points=st.session_state["points"],
+                default=st.session_state["points"],
+                key=f"dp_{file_id}_{st.session_state['reset_seq']}"
+            )
+
+            if returned_pts is not None and len(returned_pts) == 3:
+                st.session_state["points"] = returned_pts
+
+            if st.button("🔄 Reset Posisi Awal (Atas • Tengah • Bawah)", use_container_width=True):
+                st.session_state["points"] = [p[:] for p in DEFAULT_POINTS]
+                st.session_state["reset_seq"] += 1
+                st.rerun()
+
+    with col_hasil:
+        st.markdown('<span class="step-badge">HASIL ANALISIS RGB & AI</span>', unsafe_allow_html=True)
+
+        if uploaded_file is not None:
             img_array = np.array(image)
+            pts = st.session_state["points"]
 
-            # Ekstraksi 3 titik RGB
-            r1, g1, b1, x1, y1 = get_rgb_at_point(img_array, t1_x, t1_y)
-            r2, g2, b2, x2, y2 = get_rgb_at_point(img_array, t2_x, t2_y)
-            r3, g3, b3, x3, y3 = get_rgb_at_point(img_array, t3_x, t3_y)
+            r1, g1, b1 = get_rgb_at_point(img_array, pts[0][0], pts[0][1])
+            r2, g2, b2 = get_rgb_at_point(img_array, pts[1][0], pts[1][1])
+            r3, g3, b3 = get_rgb_at_point(img_array, pts[2][0], pts[2][1])
 
-            # Rata-rata RGB
             r_avg = round((r1 + r2 + r3) / 3)
             g_avg = round((g1 + g2 + g3) / 3)
             b_avg = round((b1 + b2 + b3) / 3)
 
-            # Simpan ke session state agar bisa dilihat di tab Grafik Kaggle
-            st.session_state["last_sample"] = {"R": r_avg, "G": g_avg, "B": b_avg, "Pemanasan": pemanasan_ke}
+            st.session_state["last_sample"] = {
+                "R": r_avg,
+                "G": g_avg,
+                "B": b_avg,
+                "Pemanasan": pemanasan_ke
+            }
 
-            # Preview gambar dengan marker 3 titik
-            img_preview = draw_sample_points(image, [(x1, y1), (x2, y2), (x3, y3)])
-            st.image(img_preview, caption="Titik Pengambilan Sampel Warna (T1, T2, T3)", use_container_width=True)
-
-            # Kartu Swatch RGB Responsif
             st.markdown(f"""
             <div class="swatch-grid">
                 <div class="swatch-item">
                     <div class="swatch-circle" style="background:rgb({r1},{g1},{b1});"></div>
-                    <div class="swatch-title">Titik 1</div>
+                    <div class="swatch-title">T1 (Atas)</div>
                     <div class="swatch-rgb">{r1}, {g1}, {b1}</div>
                 </div>
                 <div class="swatch-item">
                     <div class="swatch-circle" style="background:rgb({r2},{g2},{b2});"></div>
-                    <div class="swatch-title">Titik 2</div>
+                    <div class="swatch-title">T2 (Tengah)</div>
                     <div class="swatch-rgb">{r2}, {g2}, {b2}</div>
                 </div>
                 <div class="swatch-item">
                     <div class="swatch-circle" style="background:rgb({r3},{g3},{b3});"></div>
-                    <div class="swatch-title">Titik 3</div>
+                    <div class="swatch-title">T3 (Bawah)</div>
                     <div class="swatch-rgb">{r3}, {g3}, {b3}</div>
                 </div>
                 <div class="swatch-item highlight">
@@ -330,64 +584,61 @@ with tab_cek:
             probabilitas = model.predict_proba(input_df)[0]
             kelas_model = model.classes_
 
-            # Tampilkan Result Hero Card sesuai kelas
             if prediksi == "Layak":
                 css_cls, icon, pesan = (
                     "result-layak", "✅",
-                    "Warna dan frekuensi pemakaian menunjukkan minyak masih jernih dan aman untuk menggoreng."
+                    "Warna dan frekuensi pemakaian menunjukkan minyak masih jernih dan layak digunakan."
                 )
             elif prediksi == "Kurang Layak":
                 css_cls, icon, pesan = (
                     "result-kurang", "⚠️",
-                    "Minyak mulai teroksidasi dan mengalami penurunan mutu. Gunakan maksimal 1-2 kali lagi atau segera ganti."
+                    "Minyak mulai mengalami penurunan mutu/oksidasi. Sebaiknya segera diganti."
                 )
             else:
                 css_cls, icon, pesan = (
                     "result-tidak", "🚫",
-                    "Minyak sudah rusak (minyak jelantah) dan berisiko bagi kesehatan. Harap segera diganti dengan minyak baru."
+                    "Minyak sudah tidak layak pakai (jelantah) dan berisiko bagi kesehatan. Harap segera diganti!"
                 )
 
             st.markdown(f"""
             <div class="result-card {css_cls}">
-                <div style="font-size:0.8rem; font-weight:700; opacity:0.8;">HASIL PREDIKSI NAIVE BAYES</div>
+                <div style="font-size:0.78rem; font-weight:700; opacity:0.8;">PREDIKSI NAIVE BAYES ({model_source.upper()})</div>
                 <div class="result-status">{icon} Kualitas: {prediksi}</div>
                 <p class="result-desc">{pesan}</p>
             </div>
             """, unsafe_allow_html=True)
 
-            # Progress bar Probabilitas (lebih rapi di HP daripada tabel)
             st.markdown("**Tingkat Keyakinan Model:**")
             urutan = np.argsort(probabilitas)[::-1]
             for idx in urutan:
                 nama_kls = kelas_model[idx]
                 nilai_prob = float(probabilitas[idx])
-                col_p1, col_p2 = st.columns([3, 1])
-                with col_p1:
+                c_p1, c_p2 = st.columns([3, 1])
+                with c_p1:
                     st.progress(nilai_prob, text=f"{nama_kls}")
-                with col_p2:
+                with c_p2:
                     st.markdown(f"**{nilai_prob*100:.1f}%**")
 
         else:
             st.markdown("""
             <div class="ui-card" style="text-align:center; padding: 2.5rem 1rem; border-style:dashed; border-color:#CBD5E1;">
                 <div style="font-size: 2.5rem; margin-bottom: 0.5rem;">📸</div>
-                <div style="font-weight: 700; color: #334155; font-size: 1.05rem;">Belum Ada Foto Minyak</div>
+                <div style="font-weight: 700; color: #334155;">Belum Ada Foto Minyak</div>
                 <div style="color: #64748B; font-size: 0.9rem; margin-top: 0.3rem;">
-                    Isi jumlah pemakaian dan unggah/ambil foto minyak goreng untuk melihat hasil analisis RGB dan prediksi Naive Bayes.
+                    Ambil atau unggah foto di panel sebelah kiri, lalu geser titik T1, T2, dan T3 untuk mendeteksi kualitas minyak.
                 </div>
             </div>
             """, unsafe_allow_html=True)
 
-# ==========================================
+# ------------------------------------------
 # TAB 2: ANALISIS & DATASET KAGGLE
-# ==========================================
+# ------------------------------------------
 with tab_data:
     st.subheader("📊 Perbandingan dengan Dataset Training Kaggle")
-    
     m1, m2, m3 = st.columns(3)
     m1.metric("Total Data Training", f"{len(df_train)} Baris")
     m2.metric("Jumlah Batch Sampel", f"{df_train['ID_Sampel'].nunique()} Sampel")
-    m3.metric("Algoritma ML", "Gaussian Naive Bayes")
+    m3.metric("Sumber Model", model_source)
 
     fig = px.scatter_3d(
         df_train, x="R", y="G", z="B",
@@ -397,8 +648,6 @@ with tab_data:
         hover_data=["Pemanasan_Ke", "ID_Sampel"],
         title="Peta Sebaran Warna RGB Dataset Kaggle"
     )
-
-    # Jika user sudah scan foto, tampilkan titiknya di grafik 3D!
     if "last_sample" in st.session_state:
         s = st.session_state["last_sample"]
         fig.add_scatter3d(
@@ -407,38 +656,36 @@ with tab_data:
             marker=dict(size=9, color="#2563EB", symbol="diamond", line=dict(width=2, color="white")),
             name="Sampel Foto Anda"
         )
-
     fig.update_layout(margin=dict(l=0, r=0, b=0, t=40), height=480)
     st.plotly_chart(fig, use_container_width=True)
 
     with st.expander("Lihat Sampel Tabel Dataset Training"):
         st.dataframe(df_train.head(30), use_container_width=True)
 
-# ==========================================
-# TAB 3: PANDUAN PENGAMBILAN FOTO
-# ==========================================
+# ------------------------------------------
+# TAB 3: PANDUAN FOTO
+# ------------------------------------------
 with tab_panduan:
     st.subheader("📖 Tips Foto Agar Pembacaan RGB Akurat")
-    
     p1, p2, p3 = st.columns(3)
     with p1:
         st.markdown("""
         <div class="ui-card">
             <h4>1. Wadah Netral / Putih</h4>
-            <p style="font-size:0.9rem; color:#475569;">Tuangkan minyak ke sendok/wadah bening di atas alas berwarna putih (misal kertas HVS atau piring putih) agar warna tidak terdistorsi background.</p>
+            <p style="font-size:0.9rem; color:#475569;">Tuangkan minyak ke wadah bening di atas alas putih agar warna asli minyak terbaca akurat.</p>
         </div>
         """, unsafe_allow_html=True)
     with p2:
         st.markdown("""
         <div class="ui-card">
             <h4>2. Cahaya Terang Merata</h4>
-            <p style="font-size:0.9rem; color:#475569;">Ambil foto di ruangan bercahaya terang. Hindari bayangan tangan/HP menutupi minyak dan hindari pantulan langsung lampu (silau putih).</p>
+            <p style="font-size:0.9rem; color:#475569;">Hindari bayangan gelap dan pantulan langsung lampu (silau putih) pada titik sampel.</p>
         </div>
         """, unsafe_allow_html=True)
     with p3:
         st.markdown("""
         <div class="ui-card">
-            <h4>3. Pastikan Titik Pas</h4>
-            <p style="font-size:0.9rem; color:#475569;">Pastikan lingkaran target <b>T1, T2, dan T3</b> tepat berada di atas cairan minyak, bukan mengenai pinggiran wajan atau meja. Gunakan menu <i>Sesuaikan Posisi</i> jika perlu.</p>
+            <h4>3. Geser Titik T1–T3</h4>
+            <p style="font-size:0.9rem; color:#475569;">Sentuh &amp; geser lingkaran <b>T1 (Atas)</b>, <b>T2 (Tengah)</b>, dan <b>T3 (Bawah)</b> tepat di atas cairan minyak.</p>
         </div>
         """, unsafe_allow_html=True)
