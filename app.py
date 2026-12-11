@@ -320,6 +320,15 @@ st.markdown("""
         margin-bottom: 1rem;
         box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
     }
+    .lock-card {
+        background-color: #F8FAFC;
+        border: 1.5px dashed #CBD5E1;
+        border-radius: 12px;
+        padding: 1.25rem 1rem;
+        text-align: center;
+        color: #475569;
+        margin-top: 0.3rem;
+    }
     .step-badge {
         display: inline-block;
         background: #FEF3C7;
@@ -476,64 +485,77 @@ with tab_cek:
     col_input, col_hasil = st.columns([1, 1.15], gap="large")
 
     with col_input:
-        st.markdown('<span class="step-badge">LANGKAH 1 • PEMAKAIAN</span>', unsafe_allow_html=True)
+        st.markdown('<span class="step-badge">LANGKAH 1 • WAJIB DIISI</span>', unsafe_allow_html=True)
         pemanasan_ke = st.number_input(
             "Berapa kali minyak goreng sudah digunakan?",
             min_value=1,
             max_value=50,
-            value=1,
+            value=None,
             step=1,
-            help="Isi berapa kali minyak telah dipanaskan/dipakai menggoreng."
+            placeholder="Contoh: 1, 3, 7... (lalu tekan Enter)",
+            help="Wajib diisi terlebih dahulu untuk membuka fitur upload / kamera."
         )
 
         st.markdown("---")
         st.markdown('<span class="step-badge">LANGKAH 2 • FOTO MINYAK</span>', unsafe_allow_html=True)
-        sumber_foto = st.radio(
-            "Pilih sumber gambar:",
-            ["🖼️ Upload dari Galeri / File", "📷 Kamera Langsung (HP / Webcam)"],
-            horizontal=True,
-            label_visibility="collapsed"
-        )
 
         uploaded_file = None
-        if "Kamera" in sumber_foto:
-            uploaded_file = st.camera_input("Arahkan sampel minyak ke tengah kamera")
+        if pemanasan_ke is None:
+            st.markdown("""
+            <div class="lock-card">
+                <div style="font-size: 1.6rem; margin-bottom: 0.3rem;">🔒</div>
+                <b>Upload &amp; Kamera Masih Terkunci</b><br/>
+                <span style="font-size: 0.85rem;">
+                    Isi <b>Berapa kali minyak goreng sudah digunakan</b> pada Langkah 1 di atas (tekan Enter atau ketuk luar kolom) untuk membuka pilihan kamera &amp; upload foto.
+                </span>
+            </div>
+            """, unsafe_allow_html=True)
         else:
-            uploaded_file = st.file_uploader("Pilih foto minyak goreng (JPG/PNG)", type=["jpg", "jpeg", "png"])
-
-        if uploaded_file is not None:
-            file_id = getattr(uploaded_file, "file_id", f"{uploaded_file.name}_{uploaded_file.size}")
-            if st.session_state["last_file_id"] != file_id:
-                st.session_state["last_file_id"] = file_id
-                st.session_state["points"] = [p[:] for p in DEFAULT_POINTS]
-
-            st.markdown("---")
-            st.markdown('<span class="step-badge">LANGKAH 3 • GESER 3 TITIK SAMPEL</span>', unsafe_allow_html=True)
-
-            image = Image.open(uploaded_file).convert("RGB")
-            img_b64 = image_to_base64_preview(image)
-
-            returned_pts = draggable_points(
-                image_b64=img_b64,
-                points=st.session_state["points"],
-                default=st.session_state["points"],
-                key=f"dp_{file_id}_{st.session_state['reset_seq']}"
+            sumber_foto = st.radio(
+                "Pilih sumber gambar:",
+                ["🖼️ Upload dari Galeri / File", "📷 Kamera Langsung (HP / Webcam)"],
+                horizontal=True,
+                label_visibility="collapsed"
             )
 
-            if returned_pts is not None and len(returned_pts) == 3:
-                st.session_state["points"] = returned_pts
+            if "Kamera" in sumber_foto:
+                uploaded_file = st.camera_input("Arahkan sampel minyak ke tengah kamera")
+            else:
+                uploaded_file = st.file_uploader("Pilih foto minyak goreng (JPG/PNG)", type=["jpg", "jpeg", "png"])
 
-            if st.button("🔄 Reset Posisi Awal (Atas • Tengah • Bawah)", use_container_width=True):
-                st.session_state["points"] = [p[:] for p in DEFAULT_POINTS]
-                st.session_state["reset_seq"] += 1
-                st.rerun()
-        else:
-            st.session_state["last_file_id"] = None
+            if uploaded_file is not None:
+                file_id = getattr(uploaded_file, "file_id", f"{uploaded_file.name}_{uploaded_file.size}")
+                if st.session_state["last_file_id"] != file_id:
+                    st.session_state["last_file_id"] = file_id
+                    st.session_state["points"] = [p[:] for p in DEFAULT_POINTS]
+
+                st.markdown("---")
+                st.markdown('<span class="step-badge">LANGKAH 3 • GESER 3 TITIK SAMPEL</span>', unsafe_allow_html=True)
+
+                image = Image.open(uploaded_file).convert("RGB")
+                img_b64 = image_to_base64_preview(image)
+
+                returned_pts = draggable_points(
+                    image_b64=img_b64,
+                    points=st.session_state["points"],
+                    default=st.session_state["points"],
+                    key=f"dp_{file_id}_{st.session_state['reset_seq']}"
+                )
+
+                if returned_pts is not None and len(returned_pts) == 3:
+                    st.session_state["points"] = returned_pts
+
+                if st.button("🔄 Reset Posisi Awal (Atas • Tengah • Bawah)", use_container_width=True):
+                    st.session_state["points"] = [p[:] for p in DEFAULT_POINTS]
+                    st.session_state["reset_seq"] += 1
+                    st.rerun()
+            else:
+                st.session_state["last_file_id"] = None
 
     with col_hasil:
         st.markdown('<span class="step-badge">HASIL ANALISIS RGB & AI</span>', unsafe_allow_html=True)
 
-        if uploaded_file is not None:
+        if pemanasan_ke is not None and uploaded_file is not None:
             img_array = np.array(image)
             pts = st.session_state["points"]
 
@@ -644,9 +666,11 @@ with tab_cek:
             st.markdown("""
             <div class="ui-card" style="text-align:center; padding: 2.5rem 1rem; border-style:dashed; border-color:#CBD5E1;">
                 <div style="font-size: 2.5rem; margin-bottom: 0.5rem;">📸</div>
-                <div style="font-weight: 700; color: #334155;">Belum Ada Foto Minyak</div>
+                <div style="font-weight: 700; color: #334155;">Menunggu Input Data</div>
                 <div style="color: #64748B; font-size: 0.9rem; margin-top: 0.3rem;">
-                    Ambil atau unggah foto di panel sebelah kiri, lalu geser titik T1, T2, dan T3 untuk mendeteksi kualitas minyak.
+                    1. Isi berapa kali minyak sudah digunakan.<br/>
+                    2. Ambil atau unggah foto minyak goreng.<br/>
+                    3. Geser titik T1, T2, dan T3 untuk melihat hasil prediksi.
                 </div>
             </div>
             """, unsafe_allow_html=True)
