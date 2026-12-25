@@ -138,7 +138,6 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
   function drawMagnifier(px, py, idx) {
     const rMag = Math.max(42, Math.min(canvas.width, canvas.height) * 0.17);
     const margin = Math.max(12, canvas.width * 0.025);
-    // Letakkan kaca pembesar di sisi atas yang berlawanan dengan posisi titik agar tidak tertutup jari
     const mx = (px < canvas.width * 0.5) ? (canvas.width - rMag - margin) : (rMag + margin);
     const my = rMag + margin;
     const zoom = 2.5;
@@ -152,7 +151,6 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
     const sh = sy1 - sy0;
 
     ctx.save();
-    // Bayangan luar kaca pembesar
     ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
     ctx.shadowBlur = 12;
     ctx.beginPath();
@@ -161,7 +159,6 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
     ctx.fill();
     ctx.restore();
 
-    // Isi zoom di dalam lingkaran
     ctx.save();
     ctx.beginPath();
     ctx.arc(mx, my, rMag, 0, Math.PI * 2);
@@ -175,7 +172,6 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
       ctx.drawImage(img, sx0, sy0, sw, sh, dx, dy, sw * zoom, sh * zoom);
     }
 
-    // Crosshair bidik di tengah magnifier
     const crossColor = COLORS[idx] || "#F59E0B";
     ctx.strokeStyle = "#FFFFFF";
     ctx.lineWidth = 3;
@@ -192,7 +188,6 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
     ctx.stroke();
     ctx.restore();
 
-    // Bingkai luar putih & warna titik
     ctx.save();
     ctx.beginPath();
     ctx.arc(mx, my, rMag, 0, Math.PI * 2);
@@ -206,7 +201,6 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
     ctx.strokeStyle = crossColor;
     ctx.stroke();
 
-    // Badge label kecil di bawah magnifier
     const tag = `${LABELS[idx]} • 2.5x`;
     const fs = Math.max(11, Math.round(canvas.width * 0.025));
     ctx.font = `bold ${fs}px sans-serif`;
@@ -282,7 +276,6 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
       ctx.fillText(label, bx + padX, by + padY - 2);
     });
 
-    // Tampilkan Kaca Pembesar saat menggeser titik
     if (draggingIdx !== -1 && points[draggingIdx]) {
       const apx = (points[draggingIdx][0] / 100) * canvas.width;
       const apy = (points[draggingIdx][1] / 100) * canvas.height;
@@ -393,12 +386,12 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
 
 @st.cache_resource
 def init_draggable_component():
-    comp_dir = os.path.join(tempfile.gettempdir(), "palmoil_draggable_points_v5")
+    comp_dir = os.path.join(tempfile.gettempdir(), "palmoil_draggable_points_v6")
     os.makedirs(comp_dir, exist_ok=True)
     html_path = os.path.join(comp_dir, "index.html")
     with open(html_path, "w", encoding="utf-8") as f:
         f.write(DRAGGABLE_HTML)
-    return components.declare_component("draggable_points_v5", path=comp_dir)
+    return components.declare_component("draggable_points_v6", path=comp_dir)
 
 draggable_points = init_draggable_component()
 
@@ -581,7 +574,6 @@ def image_to_base64_preview(pil_img, max_width=640):
     return base64.b64encode(buf.getvalue()).decode("utf-8")
 
 def check_patch_bubble_or_crumb(patch):
-    """Mendeteksi apakah area patch mengandung gelembung atau remah gorengan."""
     patch_f = patch.astype(np.float32)
     patch_std = float(np.mean(np.std(patch_f, axis=(0, 1))))
     ptp_max = float(np.max(np.ptp(patch_f, axis=(0, 1))))
@@ -595,7 +587,6 @@ def check_patch_bubble_or_crumb(patch):
     return is_clean, patch_std, edge_energy
 
 def auto_detect_oil_points(pil_img):
-    """Mendeteksi otomatis 3 titik (Atas, Tengah, Bawah) pada cairan minyak, menghindari gelembung, remah & silau."""
     small = pil_img.copy()
     small.thumbnail((160, 160))
     arr = np.array(small, dtype=np.float32)
@@ -634,7 +625,6 @@ def auto_detect_oil_points(pil_img):
     if len(raw_candidates) < 3:
         return [p[:] for p in DEFAULT_POINTS]
 
-    # Saring remah gelap yang terlalu jauh di bawah luminansi median minyak
     med_lum = float(np.median([c["lum"] for c in raw_candidates]))
     candidates = [
         c for c in raw_candidates
@@ -716,7 +706,6 @@ def auto_detect_wb_point(pil_img):
     return best_pt if best_pt is not None else DEFAULT_WB_POINT[:]
 
 def extract_point_data(img_array, x_pct, y_pct, radius=5):
-    """Mengambil RGB float dan mengecek apakah titik mengenai gelembung/remah."""
     h, w, _ = img_array.shape
     cx = int((x_pct / 100.0) * (w - 1))
     cy = int((y_pct / 100.0) * (h - 1))
@@ -770,15 +759,14 @@ def estimate_remaining_uses(prediksi, pemanasan_ke):
             return "0 kali lagi (Batas ideal pemakaian 5x sudah terlewati, disarankan segera diganti)."
         sisa_kritis = max(0, 10 - int(pemanasan_ke))
         if sisa_kritis > 0:
-            return f"Maksimal ± {sisa_kritis} kali lagi dengan pengawasan ketat (sebaiknya segera diganti)."
+            return f"Maksimal +/- {sisa_kritis} kali lagi dengan pengawasan ketat (sebaiknya segera diganti)."
         return "0 kali lagi (Sudah mendekati fase minyak jelantah, segera ganti)."
     if prediksi == "Kurang Layak":
-        return "± 1–2 kali lagi (Mutu warna mulai menurun, pantau sebelum menggoreng berikutnya)."
+        return "+/- 1-2 kali lagi (Mutu warna mulai menurun, pantau sebelum menggoreng berikutnya)."
     sisa_aman = max(1, 5 - int(pemanasan_ke))
-    return f"± {sisa_aman} kali lagi dalam batas pemakaian sehat (target maksimal 5x pakai)."
+    return f"+/- {sisa_aman} kali lagi dalam batas pemakaian sehat (target maksimal 5x pakai)."
 
 def create_annotated_image_bytes(pil_img, pts):
-    """Membuat gambar bertanda T1, T2, T3 untuk disematkan ke laporan PDF."""
     img_copy = pil_img.copy()
     img_copy.thumbnail((700, 700))
     draw = ImageDraw.Draw(img_copy)
@@ -796,6 +784,24 @@ def create_annotated_image_bytes(pil_img, pts):
     buf.seek(0)
     return buf
 
+def pdf_safe(text):
+    """Mengubah karakter non-Latin-1 (seperti en-dash atau emoji) agar aman untuk FPDF Helvetica."""
+    replacements = {
+        "–": "-",
+        "—": "-",
+        "±": "+/-",
+        "•": "-",
+        "→": "->",
+        "“": '"',
+        "”": '"',
+        "‘": "'",
+        "’": "'",
+    }
+    s = str(text)
+    for k, v in replacements.items():
+        s = s.replace(k, v)
+    return s.encode("latin-1", "ignore").decode("latin-1")
+
 def build_pdf_report(
     pil_img, pts, pemanasan_ke, kalibrasi_label,
     p1, p2, p3, r_avg, g_avg, b_avg,
@@ -805,29 +811,29 @@ def build_pdf_report(
     pdf.add_page()
     pdf.set_auto_page_break(auto=True, margin=15)
 
-    # Judul
+    # Header
     pdf.set_fill_color(217, 119, 6)
     pdf.rect(0, 0, 210, 28, "F")
     pdf.set_text_color(255, 255, 255)
     pdf.set_font("Helvetica", "B", 16)
     pdf.set_xy(12, 7)
-    pdf.cell(0, 8, "PalmOil AI - Laporan Kualitas Minyak Goreng", ln=True)
+    pdf.cell(0, 8, pdf_safe("PalmOil AI - Laporan Kualitas Minyak Goreng"), new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Helvetica", "", 10)
     pdf.set_x(12)
-    pdf.cell(0, 6, f"Tanggal Cetak: {datetime.now().strftime('%d-%m-%Y %H:%M:%S')}", ln=True)
+    pdf.cell(0, 6, pdf_safe(f"Tanggal Cetak: {datetime.now().strftime('%d-%m-%Y %H:%M:%S')}"), new_x="LMARGIN", new_y="NEXT")
 
     pdf.set_text_color(15, 23, 42)
     pdf.ln(10)
 
-    # Gambar Sampel
+    # Foto Sampel
     img_buf = create_annotated_image_bytes(pil_img, pts)
     y_img_start = pdf.get_y()
     pdf.image(img_buf, x=14, y=y_img_start, w=72)
 
-    # Ringkasan Kanan Gambar
+    # Ringkasan Pengukuran
     pdf.set_xy(94, y_img_start)
     pdf.set_font("Helvetica", "B", 12)
-    pdf.cell(0, 7, "Ringkasan Pengukuran", ln=True)
+    pdf.cell(0, 7, pdf_safe("Ringkasan Pengukuran"), new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Helvetica", "", 10)
 
     rows_info = [
@@ -840,7 +846,7 @@ def build_pdf_report(
     ]
     for line in rows_info:
         pdf.set_x(94)
-        pdf.cell(0, 6.5, line, ln=True)
+        pdf.cell(0, 6.5, pdf_safe(line), new_x="LMARGIN", new_y="NEXT")
 
     pdf.set_y(max(pdf.get_y() + 8, y_img_start + 68))
 
@@ -855,20 +861,25 @@ def build_pdf_report(
         pdf.set_fill_color(255, 251, 235)
         pdf.set_draw_color(245, 158, 11)
 
+    pdf.set_x(pdf.l_margin)
     pdf.set_font("Helvetica", "B", 12)
-    pdf.cell(0, 9, f"  Hasil Klasifikasi Naive Bayes: {prediksi.upper()}", border=1, ln=True, fill=True)
+    pdf.cell(0, 9, pdf_safe(f"  Hasil Klasifikasi Naive Bayes: {prediksi.upper()}"), border=1, new_x="LMARGIN", new_y="NEXT", fill=True)
     pdf.set_font("Helvetica", "", 10)
-    pdf.multi_cell(0, 6.5, f"Keterangan: {pesan}")
-    pdf.multi_cell(0, 6.5, f"Estimasi Sisa Pemakaian: {estimasi_sisa}")
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(0, 6.5, pdf_safe(f"Keterangan: {pesan}"))
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(0, 6.5, pdf_safe(f"Estimasi Sisa Pemakaian: {estimasi_sisa}"))
     pdf.ln(4)
 
     # Tabel Probabilitas
+    pdf.set_x(pdf.l_margin)
     pdf.set_font("Helvetica", "B", 11)
-    pdf.cell(0, 7, "Tingkat Keyakinan Model:", ln=True)
+    pdf.cell(0, 7, pdf_safe("Tingkat Keyakinan Model:"), new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Helvetica", "", 10)
     for kls, prb in prob_pairs:
-        pdf.cell(60, 7, f"  {kls}", border=1)
-        pdf.cell(40, 7, f"  {prb * 100:.2f}%", border=1, ln=True)
+        pdf.set_x(pdf.l_margin)
+        pdf.cell(60, 7, pdf_safe(f"  {kls}"), border=1)
+        pdf.cell(40, 7, pdf_safe(f"  {prb * 100:.2f}%"), border=1, new_x="LMARGIN", new_y="NEXT")
 
     return bytes(pdf.output())
 
@@ -1023,7 +1034,6 @@ with tab_cek:
             raw_2, clean_2 = extract_point_data(img_array, pts[1][0], pts[1][1])
             raw_3, clean_3 = extract_point_data(img_array, pts[2][0], pts[2][1])
 
-            # Status Deteksi Gelembung / Remah pada titik yang dipilih
             dirty_pts = [name for name, ok in [("T1", clean_1), ("T2", clean_2), ("T3", clean_3)] if not ok]
             if dirty_pts:
                 st.warning(
@@ -1033,7 +1043,6 @@ with tab_cek:
             else:
                 st.caption("✅ Deteksi Permukaan: Ketiga titik bebas dari gelembung & remah makanan.")
 
-            # Kalibrasi Warna (WB Reference atau Preset Ruangan)
             if use_wb:
                 wb_pt = st.session_state["wb_point"]
                 wb_rgb, _ = extract_point_data(img_array, wb_pt[0], wb_pt[1], radius=5)
@@ -1149,7 +1158,6 @@ with tab_cek:
 
             st.markdown("---")
 
-            # --- EXPORT LAPORAN PDF ---
             if HAS_FPDF:
                 pdf_bytes = build_pdf_report(
                     image, pts, pemanasan_ke, kalibrasi_label,
@@ -1166,7 +1174,6 @@ with tab_cek:
             else:
                 st.info("Tambahkan 'fpdf2' di requirements.txt untuk mengaktifkan tombol Export ke PDF.")
 
-            # --- LAPORKAN / SIMPAN DATA UJI ---
             with st.expander("💾 Laporkan / Simpan Data Uji (Untuk Dataset Kaggle)"):
                 st.caption("Simpan hasil pembacaan RGB ini beserta kondisi sebenarnya untuk memperkaya dataset training Kaggle.")
                 c_u1, c_u2 = st.columns(2)
@@ -1195,7 +1202,6 @@ with tab_cek:
                     df_saved = pd.DataFrame(st.session_state["saved_test_data"])
                     st.dataframe(df_saved, hide_index=True, use_container_width=True)
 
-                    # Format CSV yang langsung kompatibel untuk digabung ke dataset Kaggle
                     df_kaggle_ready = df_saved[["ID_Sampel", "Pemanasan_Ke", "R", "G", "B", "Kualitas"]]
                     csv_bytes = df_kaggle_ready.to_csv(index=False).encode("utf-8")
 
