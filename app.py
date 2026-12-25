@@ -25,7 +25,7 @@ st.set_page_config(
 
 CSV_FILENAME = "Simulasi Dataset Naive Bayes - Minyak Goreng Sawit RGB - Dataset_Training.csv"
 MODEL_FILENAME = "model_nb_minyak.joblib"
-DEFAULT_POINTS = [[50.0, 25.0], [50.0, 50.0], [50.0, 75.0]]  # T1 Atas, T2 Tengah, T3 Bawah
+DEFAULT_POINTS = [[50.0, 25.0], [50.0, 50.0], [50.0, 75.0]]  # Fallback Atas, Tengah, Bawah
 DEFAULT_WB_POINT = [15.0, 15.0]  # Titik Referensi Latar Putih (WB)
 
 # ==========================================
@@ -78,7 +78,7 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
   <div class="wrapper">
     <canvas id="canvas"></canvas>
     <div class="hint" id="hintText">
-      👆 Geser (drag &amp; drop) titik <b>T1 (Atas)</b>, <b>T2 (Tengah)</b>, dan <b>T3 (Bawah)</b> tepat ke cairan minyak
+      👆 Titik <b>T1 (Atas)</b>, <b>T2 (Tengah)</b>, dan <b>T3 (Bawah)</b> ditempatkan otomatis — geser (drag &amp; drop) jika perlu
     </div>
   </div>
 
@@ -95,7 +95,7 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
   let draggingIdx = -1;
   let activePointerId = null;
 
-  const COLORS = ["#EF4444", "#10B981", "#3B82F6", "#A855F7"]; // T1 Merah, T2 Hijau, T3 Biru, WB Ungu
+  const COLORS = ["#EF4444", "#10B981", "#3B82F6", "#A855F7"];
   const LABELS = ["T1", "T2", "T3", "WB"];
 
   function sendMessage(type, data = {}) {
@@ -126,7 +126,6 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-    // Garis penghubung hanya untuk 3 titik minyak (T1 -> T2 -> T3)
     ctx.save();
     ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
     ctx.lineWidth = Math.max(1.5, canvas.width * 0.003);
@@ -250,7 +249,6 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
     if (event.data && event.data.type === "streamlit:render") {
       const args = event.data.args || {};
 
-      // Hanya inisialisasi ulang posisi titik jika init_token berubah (foto baru / reset / toggle WB)
       if (args.init_token && args.init_token !== lastInitToken) {
         lastInitToken = args.init_token;
         if (args.init_points) {
@@ -259,9 +257,9 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
       }
 
       if (points.length === 4) {
-        hintText.innerHTML = "👆 Geser <b>T1, T2, T3</b> ke minyak &amp; titik ungu <b>WB</b> ke latar putih/kertas HVS";
+        hintText.innerHTML = "👆 Titik otomatis terpasang — geser <b>T1, T2, T3</b> ke minyak &amp; titik ungu <b>WB</b> ke latar putih";
       } else {
-        hintText.innerHTML = "👆 Geser (drag &amp; drop) titik <b>T1 (Atas)</b>, <b>T2 (Tengah)</b>, dan <b>T3 (Bawah)</b> tepat ke cairan minyak";
+        hintText.innerHTML = "👆 Titik <b>T1 (Atas)</b>, <b>T2 (Tengah)</b>, dan <b>T3 (Bawah)</b> ditempatkan otomatis — geser (drag &amp; drop) jika perlu";
       }
 
       if (args.image_b64 && args.image_b64 !== lastImgB64) {
@@ -290,12 +288,12 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
 
 @st.cache_resource
 def init_draggable_component():
-    comp_dir = os.path.join(tempfile.gettempdir(), "palmoil_draggable_points_v3")
+    comp_dir = os.path.join(tempfile.gettempdir(), "palmoil_draggable_points_v4")
     os.makedirs(comp_dir, exist_ok=True)
     html_path = os.path.join(comp_dir, "index.html")
     with open(html_path, "w", encoding="utf-8") as f:
         f.write(DRAGGABLE_HTML)
-    return components.declare_component("draggable_points_v3", path=comp_dir)
+    return components.declare_component("draggable_points_v4", path=comp_dir)
 
 draggable_points = init_draggable_component()
 
@@ -457,7 +455,7 @@ except Exception as e:
     st.stop()
 
 # ==========================================
-# 5. FUNGSI EKSTRAKSI RGB, VALIDASI & PREDIKSI BERBOBOT
+# 5. FUNGSI AUTO-DETEKSI TITIK, EKSTRAKSI RGB & PREDIKSI
 # ==========================================
 def image_to_base64_preview(pil_img, max_width=640):
     w, h = pil_img.size
@@ -467,6 +465,120 @@ def image_to_base64_preview(pil_img, max_width=640):
     buf = io.BytesIO()
     pil_img.save(buf, format="JPEG", quality=85)
     return base64.b64encode(buf.getvalue()).decode("utf-8")
+
+def auto_detect_oil_points(pil_img):
+    """Mendeteksi otomatis 3 titik (Atas, Tengah, Bawah) pada area cairan minyak yang paling rata & bebas silau."""
+    small = pil_img.copy()
+    small.thumbnail((160, 160))
+    arr = np.array(small, dtype=np.float32)
+    h, w, _ = arr.shape
+    if h < 20 or w < 20:
+        return [p[:] for p in DEFAULT_POINTS]
+
+    candidates = []
+    rad = max(2, min(h, w) // 40)
+
+    for y_pct in range(18, 83, 4):
+        for x_pct in range(24, 77, 4):
+            cx = int((x_pct / 100.0) * (w - 1))
+            cy = int((y_pct / 100.0) * (h - 1))
+            x1, x2 = max(0, cx - rad), min(w, cx + rad + 1)
+            y1, y2 = max(0, cy - rad), min(h, cy + rad + 1)
+            patch = arr[y1:y2, x1:x2]
+
+            mean_rgb = np.mean(patch, axis=(0, 1))
+            r, g, b = float(mean_rgb[0]), float(mean_rgb[1]), float(mean_rgb[2])
+            patch_std = float(np.mean(np.std(patch, axis=(0, 1))))
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+
+            # Kandidat area minyak: nuansa hangat (R > B), bukan silau putih terang, dan tekstur halus
+            is_warm_oil = (r > b + 10.0) and (r >= g - 5.0) and (25.0 < lum < 238.0) and (max(r, g, b) < 248.0)
+            if is_warm_oil and patch_std < 22.0:
+                candidates.append({
+                    "x": float(x_pct),
+                    "y": float(y_pct),
+                    "rgb": np.array([r, g, b]),
+                    "std": patch_std,
+                })
+
+    if len(candidates) < 3:
+        return [p[:] for p in DEFAULT_POINTS]
+
+    all_rgb = np.array([c["rgb"] for c in candidates])
+    med_rgb = np.median(all_rgb, axis=0)
+
+    for c in candidates:
+        color_dist = float(np.linalg.norm(c["rgb"] - med_rgb))
+        center_bias = 0.15 * abs(c["x"] - 50.0)
+        c["score"] = color_dist + (1.2 * c["std"]) + center_bias
+
+    zones = [
+        [c for c in candidates if c["y"] <= 39.0],
+        [c for c in candidates if 40.0 <= c["y"] <= 60.0],
+        [c for c in candidates if c["y"] >= 61.0],
+    ]
+
+    chosen = []
+    used_coords = set()
+    for z in zones:
+        if z:
+            best = min(z, key=lambda c: c["score"])
+            chosen.append(best)
+            used_coords.add((best["x"], best["y"]))
+        else:
+            chosen.append(None)
+
+    remaining = sorted(
+        [c for c in candidates if (c["x"], c["y"]) not in used_coords],
+        key=lambda c: c["score"]
+    )
+    for i in range(3):
+        if chosen[i] is None:
+            if remaining:
+                chosen[i] = remaining.pop(0)
+            else:
+                chosen[i] = {"x": DEFAULT_POINTS[i][0], "y": DEFAULT_POINTS[i][1]}
+
+    chosen_sorted = sorted(chosen, key=lambda c: c["y"])
+    return [[round(c["x"], 1), round(c["y"], 1)] for c in chosen_sorted]
+
+def auto_detect_wb_point(pil_img):
+    """Mencari otomatis area latar putih netral di bagian tepi foto untuk referensi WB."""
+    small = pil_img.copy()
+    small.thumbnail((160, 160))
+    arr = np.array(small, dtype=np.float32)
+    h, w, _ = arr.shape
+    if h < 20 or w < 20:
+        return DEFAULT_WB_POINT[:]
+
+    rad = max(2, min(h, w) // 40)
+    best_pt = None
+    best_score = -1e9
+
+    for y_pct in range(8, 93, 6):
+        for x_pct in range(8, 93, 6):
+            # Prioritaskan area tepi foto (latar belakang/kertas putih di luar tengah)
+            if 25 <= x_pct <= 75 and 22 <= y_pct <= 78:
+                continue
+            cx = int((x_pct / 100.0) * (w - 1))
+            cy = int((y_pct / 100.0) * (h - 1))
+            x1, x2 = max(0, cx - rad), min(w, cx + rad + 1)
+            y1, y2 = max(0, cy - rad), min(h, cy + rad + 1)
+            patch = arr[y1:y2, x1:x2]
+
+            mean_rgb = np.mean(patch, axis=(0, 1))
+            r, g, b = float(mean_rgb[0]), float(mean_rgb[1]), float(mean_rgb[2])
+            sat = max(r, g, b) - min(r, g, b)
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            patch_std = float(np.mean(np.std(patch, axis=(0, 1))))
+
+            if lum > 150.0 and sat < 30.0 and patch_std < 15.0:
+                score = lum - (2.0 * sat) - (2.0 * patch_std)
+                if score > best_score:
+                    best_score = score
+                    best_pt = [float(x_pct), float(y_pct)]
+
+    return best_pt if best_pt is not None else DEFAULT_WB_POINT[:]
 
 def get_rgb_at_point_float(img_array, x_pct, y_pct, radius=4):
     h, w, _ = img_array.shape
@@ -486,18 +598,7 @@ def apply_white_balance(rgb_tuple, wb_rgb):
     b_cal = min(255.0, max(0.0, b * (255.0 / max(bw, 1.0))))
     return r_cal, g_cal, b_cal
 
-def check_lighting_uniformity(pts_rgb):
-    luminances = [0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2] for p in pts_rgb]
-    delta_l = float(max(luminances) - min(luminances))
-    spread_r = max(p[0] for p in pts_rgb) - min(p[0] for p in pts_rgb)
-    spread_g = max(p[1] for p in pts_rgb) - min(p[1] for p in pts_rgb)
-    spread_b = max(p[2] for p in pts_rgb) - min(p[2] for p in pts_rgb)
-    max_spread = float(max(spread_r, spread_g, spread_b))
-    is_uniform = (delta_l <= 25.0) and (max_spread <= 35.0)
-    return is_uniform, delta_l, max_spread
-
 def predict_weighted_naive_bayes(pipe_model, input_df):
-    """Feature-Weighted Gaussian Naive Bayes: 60% pemakaian (2.4) & 40% warna RGB (1.6 / 3 per kanal)."""
     scaler = pipe_model.named_steps["scaler"]
     nb = pipe_model.named_steps["nb"]
 
@@ -532,7 +633,7 @@ if "last_file_id" not in st.session_state:
 st.markdown("""
 <div class="hero-banner">
     <h1>🫒 PalmOil AI — Deteksi Kualitas Minyak Goreng</h1>
-    <p>Analisis kelayakan minyak goreng sawit berbasis 3 titik sampel warna RGB (drag &amp; drop), kalibrasi EXIF/WB, &amp; Naive Bayes presisi desimal.</p>
+    <p>Analisis kelayakan minyak goreng sawit berbasis 3 titik sampel warna RGB (penempatan otomatis &amp; drag-drop), kalibrasi EXIF/WB, &amp; Naive Bayes.</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -600,24 +701,24 @@ with tab_cek:
                 uploaded_file = st.file_uploader("Pilih foto minyak goreng (JPG/PNG)", type=["jpg", "jpeg", "png"])
 
             if uploaded_file is not None:
+                raw_pil = Image.open(uploaded_file)
+                image = ImageOps.exif_transpose(raw_pil).convert("RGB")
+                img_b64 = image_to_base64_preview(image)
+
                 file_id = getattr(uploaded_file, "file_id", f"{uploaded_file.name}_{uploaded_file.size}")
                 if st.session_state["last_file_id"] != file_id:
                     st.session_state["last_file_id"] = file_id
-                    st.session_state["points"] = [p[:] for p in DEFAULT_POINTS]
-                    st.session_state["wb_point"] = DEFAULT_WB_POINT[:]
+                    st.session_state["points"] = auto_detect_oil_points(image)
+                    st.session_state["wb_point"] = auto_detect_wb_point(image)
 
                 st.markdown("---")
-                st.markdown('<span class="step-badge">LANGKAH 3 • GESER TITIK & KALIBRASI</span>', unsafe_allow_html=True)
+                st.markdown('<span class="step-badge">LANGKAH 3 • TITIK SAMPEL & KALIBRASI</span>', unsafe_allow_html=True)
 
                 use_wb = st.checkbox(
                     "🎯 Aktifkan Kalibrasi Latar Putih (White Balance Reference)",
                     value=False,
-                    help="Menambahkan titik ungu (WB) untuk ditempatkan pada kertas/piring putih sebagai referensi penetralan warna lampu."
+                    help="Menambahkan titik ungu (WB) yang otomatis diletakkan pada latar putih sebagai referensi penetralan warna lampu."
                 )
-
-                raw_pil = Image.open(uploaded_file)
-                image = ImageOps.exif_transpose(raw_pil).convert("RGB")
-                img_b64 = image_to_base64_preview(image)
 
                 init_pts = st.session_state["points"] + ([st.session_state["wb_point"]] if use_wb else [])
                 init_token = f"{file_id}_{st.session_state['reset_seq']}_{int(use_wb)}"
@@ -636,9 +737,9 @@ with tab_cek:
                     if use_wb:
                         st.session_state["wb_point"] = returned_pts[3]
 
-                if st.button("🔄 Reset Posisi Awal (Atas • Tengah • Bawah)", use_container_width=True):
-                    st.session_state["points"] = [p[:] for p in DEFAULT_POINTS]
-                    st.session_state["wb_point"] = DEFAULT_WB_POINT[:]
+                if st.button("🔄 Deteksi Ulang Otomatis (Atas • Tengah • Bawah)", use_container_width=True):
+                    st.session_state["points"] = auto_detect_oil_points(image)
+                    st.session_state["wb_point"] = auto_detect_wb_point(image)
                     st.session_state["reset_seq"] += 1
                     st.rerun()
             else:
@@ -655,24 +756,9 @@ with tab_cek:
             raw_2 = get_rgb_at_point_float(img_array, pts[1][0], pts[1][1])
             raw_3 = get_rgb_at_point_float(img_array, pts[2][0], pts[2][1])
 
-            is_uniform, delta_l, max_spread = check_lighting_uniformity([raw_1, raw_2, raw_3])
-            if is_uniform:
-                st.success(f"💡 Pencahayaan antar 3 titik merata (selisih kecerahan: {delta_l:.1f}).")
-            else:
-                st.warning(
-                    f"⚠️ Pencahayaan antar 3 titik kurang merata "
-                    f"(selisih kecerahan: {delta_l:.1f}, selisih kanal maks: {max_spread:.1f}). "
-                    f"Geser titik T1–T3 agar terhindar dari silau lampu atau bayangan."
-                )
-
             if use_wb:
                 wb_pt = st.session_state["wb_point"]
                 wb_rgb = get_rgb_at_point_float(img_array, wb_pt[0], wb_pt[1], radius=5)
-                if min(wb_rgb) < 100:
-                    st.warning(
-                        f"⚠️ Titik referensi WB ({wb_rgb[0]:.0f}, {wb_rgb[1]:.0f}, {wb_rgb[2]:.0f}) tampak gelap. "
-                        f"Pastikan titik ungu WB berada di latar putih yang terang."
-                    )
                 p1 = apply_white_balance(raw_1, wb_rgb)
                 p2 = apply_white_balance(raw_2, wb_rgb)
                 p3 = apply_white_balance(raw_3, wb_rgb)
@@ -794,7 +880,7 @@ with tab_cek:
                 <div style="color: #64748B; font-size: 0.9rem; margin-top: 0.3rem;">
                     1. Isi berapa kali minyak sudah digunakan.<br/>
                     2. Ambil atau unggah foto minyak goreng.<br/>
-                    3. Geser titik T1, T2, dan T3 (serta titik WB jika diaktifkan) untuk melihat hasil prediksi.
+                    3. Titik T1, T2, dan T3 akan otomatis diarahkan ke minyak (bisa digeser ulang).
                 </div>
             </div>
             """, unsafe_allow_html=True)
@@ -854,16 +940,16 @@ with tab_panduan:
         <div class="ui-card">
             <h4>2. Wadah Netral &amp; Kalibrasi WB</h4>
             <p style="font-size:0.88rem; color:#475569;">
-                Tuangkan minyak ke wadah bening di atas kertas HVS/piring putih. Jika pencahayaan ruangan agak kekuningan/kebiruan, aktifkan <b>Kalibrasi Latar Putih (WB)</b> dan geser titik ungu ke kertas putih.
+                Tuangkan minyak ke wadah bening di atas kertas HVS/piring putih. Jika pencahayaan ruangan agak kekuningan/kebiruan, aktifkan <b>Kalibrasi Latar Putih (WB)</b>.
             </p>
         </div>
         """, unsafe_allow_html=True)
     with p3:
         st.markdown("""
         <div class="ui-card">
-            <h4>3. Kerataan Cahaya 3 Titik</h4>
+            <h4>3. Penyesuaian Titik T1–T3</h4>
             <p style="font-size:0.88rem; color:#475569;">
-                Geser titik <b>T1, T2, dan T3</b> pada area minyak yang bebas silau lampu dan bebas bayangan hingga indikator aplikasi menyatakan <i>Pencahayaan merata</i>.
+                Aplikasi otomatis menempatkan titik <b>T1, T2, dan T3</b> pada area cairan minyak. Anda tetap bisa menggesernya manual jika posisi belum pas.
             </p>
         </div>
         """, unsafe_allow_html=True)
