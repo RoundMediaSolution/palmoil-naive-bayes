@@ -8,7 +8,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 import streamlit.components.v1 as components
-from PIL import Image
+from PIL import Image, ImageOps
 from sklearn.naive_bayes import GaussianNB
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
@@ -26,9 +26,10 @@ st.set_page_config(
 CSV_FILENAME = "Simulasi Dataset Naive Bayes - Minyak Goreng Sawit RGB - Dataset_Training.csv"
 MODEL_FILENAME = "model_nb_minyak.joblib"
 DEFAULT_POINTS = [[50.0, 25.0], [50.0, 50.0], [50.0, 75.0]]  # T1 Atas, T2 Tengah, T3 Bawah
+DEFAULT_WB_POINT = [15.0, 15.0]  # Titik Referensi Latar Putih (WB)
 
 # ==========================================
-# 2. KOMPONEN DRAG & DROP (AUTO-SETUP)
+# 2. KOMPONEN DRAG & DROP (MENDUKUNG 3 TITIK + 1 TITIK WB OPSIONAL)
 # ==========================================
 DRAGGABLE_HTML = r"""<!DOCTYPE html>
 <html lang="id">
@@ -67,18 +68,22 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
     text-align: center;
     padding: 7px 10px;
     border-top: 1px solid #E2E8F0;
+    line-height: 1.4;
   }
 </style>
 </head>
 <body>
   <div class="wrapper">
     <canvas id="canvas"></canvas>
-    <div class="hint">👆 Geser (drag &amp; drop) titik <b>T1 (Atas)</b>, <b>T2 (Tengah)</b>, dan <b>T3 (Bawah)</b> tepat ke cairan minyak</div>
+    <div class="hint" id="hintText">
+      👆 Geser (drag &amp; drop) titik <b>T1 (Atas)</b>, <b>T2 (Tengah)</b>, dan <b>T3 (Bawah)</b> tepat ke cairan minyak
+    </div>
   </div>
 
 <script>
   const canvas = document.getElementById("canvas");
   const ctx = canvas.getContext("2d");
+  const hintText = document.getElementById("hintText");
 
   let img = new Image();
   let imgLoaded = false;
@@ -86,8 +91,8 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
   let points = [[50, 25], [50, 50], [50, 75]];
   let draggingIdx = -1;
 
-  const COLORS = ["#EF4444", "#10B981", "#3B82F6"];
-  const LABELS = ["T1", "T2", "T3"];
+  const COLORS = ["#EF4444", "#10B981", "#3B82F6", "#A855F7"]; // T1 Merah, T2 Hijau, T3 Biru, WB Ungu
+  const LABELS = ["T1", "T2", "T3", "WB"];
 
   function sendMessage(type, data = {}) {
     window.parent.postMessage({ isStreamlitMessage: true, type, ...data }, "*");
@@ -117,17 +122,19 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
+    // Garis penghubung hanya untuk 3 titik minyak (T1 -> T2 -> T3)
     ctx.save();
     ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
     ctx.lineWidth = Math.max(1.5, canvas.width * 0.003);
     ctx.setLineDash([5, 5]);
     ctx.beginPath();
-    points.forEach((pt, i) => {
-      const px = (pt[0] / 100) * canvas.width;
-      const py = (pt[1] / 100) * canvas.height;
+    const oilCount = Math.min(3, points.length);
+    for (let i = 0; i < oilCount; i++) {
+      const px = (points[i][0] / 100) * canvas.width;
+      const py = (points[i][1] / 100) * canvas.height;
       if (i === 0) ctx.moveTo(px, py);
       else ctx.lineTo(px, py);
-    });
+    }
     ctx.stroke();
     ctx.restore();
 
@@ -138,6 +145,8 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
       const px = (pt[0] / 100) * canvas.width;
       const py = (pt[1] / 100) * canvas.height;
       const isActive = idx === draggingIdx;
+      const color = COLORS[idx] || "#F59E0B";
+      const label = LABELS[idx] || `P${idx + 1}`;
 
       ctx.beginPath();
       ctx.arc(px, py, isActive ? r * 1.25 : r, 0, Math.PI * 2);
@@ -150,7 +159,7 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
       ctx.beginPath();
       ctx.arc(px, py, isActive ? r * 1.05 : r * 0.82, 0, Math.PI * 2);
       ctx.lineWidth = Math.max(2.5, canvas.width * 0.006);
-      ctx.strokeStyle = COLORS[idx];
+      ctx.strokeStyle = color;
       ctx.stroke();
 
       ctx.beginPath();
@@ -159,18 +168,17 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
       ctx.fill();
 
       ctx.font = `bold ${fontSize}px sans-serif`;
-      const text = LABELS[idx];
       const padX = 6, padY = 3;
-      const textW = ctx.measureText(text).width;
+      const textW = ctx.measureText(label).width;
       const bx = Math.min(canvas.width - textW - padX * 2 - 4, px + r + 5);
       const by = Math.max(fontSize + 4, py - r * 0.2);
 
-      ctx.fillStyle = COLORS[idx];
+      ctx.fillStyle = color;
       drawRoundedRect(ctx, bx, by - fontSize, textW + padX * 2, fontSize + padY * 2, 5);
       ctx.fill();
 
       ctx.fillStyle = "#FFFFFF";
-      ctx.fillText(text, bx + padX, by + padY - 2);
+      ctx.fillText(label, bx + padX, by + padY - 2);
     });
   }
 
@@ -248,6 +256,12 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
       if (args.points && draggingIdx === -1) {
         points = args.points.map((p) => [p[0], p[1]]);
       }
+      if (points.length === 4) {
+        hintText.innerHTML = "👆 Geser <b>T1, T2, T3</b> ke minyak &amp; titik ungu <b>WB</b> ke latar putih/kertas HVS";
+      } else {
+        hintText.innerHTML = "👆 Geser (drag &amp; drop) titik <b>T1 (Atas)</b>, <b>T2 (Tengah)</b>, dan <b>T3 (Bawah)</b> tepat ke cairan minyak";
+      }
+
       if (args.image_b64 && args.image_b64 !== lastImgB64) {
         lastImgB64 = args.image_b64;
         imgLoaded = false;
@@ -274,12 +288,12 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
 
 @st.cache_resource
 def init_draggable_component():
-    comp_dir = os.path.join(tempfile.gettempdir(), "palmoil_draggable_points")
+    comp_dir = os.path.join(tempfile.gettempdir(), "palmoil_draggable_points_v2")
     os.makedirs(comp_dir, exist_ok=True)
     html_path = os.path.join(comp_dir, "index.html")
     with open(html_path, "w", encoding="utf-8") as f:
         f.write(DRAGGABLE_HTML)
-    return components.declare_component("draggable_points", path=comp_dir)
+    return components.declare_component("draggable_points_v2", path=comp_dir)
 
 draggable_points = init_draggable_component()
 
@@ -319,6 +333,16 @@ st.markdown("""
         padding: 1.2rem;
         margin-bottom: 1rem;
         box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+    }
+    .cam-preset-box {
+        background-color: #FFFBEB;
+        border: 1px solid #FDE68A;
+        border-radius: 10px;
+        padding: 0.75rem 0.9rem;
+        font-size: 0.84rem;
+        color: #78350F;
+        margin-bottom: 0.75rem;
+        line-height: 1.5;
     }
     .lock-card {
         background-color: #F8FAFC;
@@ -374,7 +398,7 @@ st.markdown("""
         color: #334155;
     }
     .swatch-rgb {
-        font-size: 0.72rem;
+        font-size: 0.71rem;
         color: #64748B;
         font-family: monospace;
     }
@@ -431,7 +455,7 @@ except Exception as e:
     st.stop()
 
 # ==========================================
-# 5. FUNGSI EKSTRAKSI RGB
+# 5. FUNGSI EKSTRAKSI RGB DESIMAL & VALIDASI CAHAYA
 # ==========================================
 def image_to_base64_preview(pil_img, max_width=640):
     w, h = pil_img.size
@@ -442,7 +466,8 @@ def image_to_base64_preview(pil_img, max_width=640):
     pil_img.save(buf, format="JPEG", quality=85)
     return base64.b64encode(buf.getvalue()).decode("utf-8")
 
-def get_rgb_at_point(img_array, x_pct, y_pct, radius=4):
+def get_rgb_at_point_float(img_array, x_pct, y_pct, radius=4):
+    """Mengambil nilai rata-rata RGB di sekitar titik dengan presisi float (desimal)."""
     h, w, _ = img_array.shape
     cx = int((x_pct / 100.0) * (w - 1))
     cy = int((y_pct / 100.0) * (h - 1))
@@ -450,13 +475,35 @@ def get_rgb_at_point(img_array, x_pct, y_pct, radius=4):
     y1, y2 = max(0, cy - radius), min(h, cy + radius + 1)
     patch = img_array[y1:y2, x1:x2]
     r, g, b = np.mean(patch, axis=(0, 1))
-    return int(round(r)), int(round(g)), int(round(b))
+    return float(r), float(g), float(b)
+
+def apply_white_balance(rgb_tuple, wb_rgb):
+    """Kalibrasi Von Kries terhadap referensi latar putih (255, 255, 255)."""
+    r, g, b = rgb_tuple
+    rw, gw, bw = wb_rgb
+    r_cal = min(255.0, max(0.0, r * (255.0 / max(rw, 1.0))))
+    g_cal = min(255.0, max(0.0, g * (255.0 / max(gw, 1.0))))
+    b_cal = min(255.0, max(0.0, b * (255.0 / max(bw, 1.0))))
+    return r_cal, g_cal, b_cal
+
+def check_lighting_uniformity(pts_rgb):
+    """Validasi kerataan pencahayaan antar 3 titik berdasarkan luminansi dan rentang kanal."""
+    luminances = [0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2] for p in pts_rgb]
+    delta_l = float(max(luminances) - min(luminances))
+    spread_r = max(p[0] for p in pts_rgb) - min(p[0] for p in pts_rgb)
+    spread_g = max(p[1] for p in pts_rgb) - min(p[1] for p in pts_rgb)
+    spread_b = max(p[2] for p in pts_rgb) - min(p[2] for p in pts_rgb)
+    max_spread = float(max(spread_r, spread_g, spread_b))
+    is_uniform = (delta_l <= 25.0) and (max_spread <= 35.0)
+    return is_uniform, delta_l, max_spread
 
 # ==========================================
 # 6. SESSION STATE
 # ==========================================
 if "points" not in st.session_state:
     st.session_state["points"] = [p[:] for p in DEFAULT_POINTS]
+if "wb_point" not in st.session_state:
+    st.session_state["wb_point"] = DEFAULT_WB_POINT[:]
 if "reset_seq" not in st.session_state:
     st.session_state["reset_seq"] = 0
 if "last_file_id" not in st.session_state:
@@ -468,14 +515,14 @@ if "last_file_id" not in st.session_state:
 st.markdown("""
 <div class="hero-banner">
     <h1>🫒 PalmOil AI — Deteksi Kualitas Minyak Goreng</h1>
-    <p>Analisis kelayakan minyak goreng sawit berbasis 3 titik sampel warna RGB (drag &amp; drop) &amp; frekuensi pemakaian menggunakan Naive Bayes.</p>
+    <p>Analisis kelayakan minyak goreng sawit berbasis 3 titik sampel warna RGB (drag &amp; drop), kalibrasi EXIF/WB, &amp; Naive Bayes presisi desimal.</p>
 </div>
 """, unsafe_allow_html=True)
 
 tab_cek, tab_data, tab_panduan = st.tabs([
     "🔍 Cek Kualitas Minyak",
     "📊 Analisis Data Kaggle",
-    "📖 Panduan Foto"
+    "📖 Panduan & Setelan Kamera"
 ])
 
 # ------------------------------------------
@@ -500,6 +547,8 @@ with tab_cek:
         st.markdown('<span class="step-badge">LANGKAH 2 • FOTO MINYAK</span>', unsafe_allow_html=True)
 
         uploaded_file = None
+        use_wb = False
+
         if pemanasan_ke is None:
             st.markdown("""
             <div class="lock-card">
@@ -511,9 +560,19 @@ with tab_cek:
             </div>
             """, unsafe_allow_html=True)
         else:
+            st.markdown("""
+            <div class="cam-preset-box">
+                <b>📷 Setelan Kamera HP (Mode Pro/Manual Disarankan):</b><br/>
+                • Matikan <b>AI Scene &amp; HDR</b><br/>
+                • Kunci <b>White Balance di 5000K</b><br/>
+                • Kunci <b>ISO di 200</b> &amp; <b>Shutter Speed di 1/200</b><br/>
+                <span style="font-size:0.78rem; opacity:0.85;">(Gunakan Upload Galeri jika memotret lewat aplikasi Kamera Pro HP)</span>
+            </div>
+            """, unsafe_allow_html=True)
+
             sumber_foto = st.radio(
                 "Pilih sumber gambar:",
-                ["🖼️ Upload dari Galeri / File", "📷 Kamera Langsung (HP / Webcam)"],
+                ["🖼️ Upload dari Galeri / File", "📷 Kamera Langsung (Browser)"],
                 horizontal=True,
                 label_visibility="collapsed"
             )
@@ -528,25 +587,40 @@ with tab_cek:
                 if st.session_state["last_file_id"] != file_id:
                     st.session_state["last_file_id"] = file_id
                     st.session_state["points"] = [p[:] for p in DEFAULT_POINTS]
+                    st.session_state["wb_point"] = DEFAULT_WB_POINT[:]
 
                 st.markdown("---")
-                st.markdown('<span class="step-badge">LANGKAH 3 • GESER 3 TITIK SAMPEL</span>', unsafe_allow_html=True)
+                st.markdown('<span class="step-badge">LANGKAH 3 • GESER TITIK & KALIBRASI</span>', unsafe_allow_html=True)
 
-                image = Image.open(uploaded_file).convert("RGB")
+                use_wb = st.checkbox(
+                    "🎯 Aktifkan Kalibrasi Latar Putih (White Balance Reference)",
+                    value=False,
+                    help="Menambahkan titik ungu (WB) untuk ditempatkan pada kertas/piring putih sebagai referensi penetralan warna lampu."
+                )
+
+                # Load gambar dengan koreksi rotasi EXIF kamera HP
+                raw_pil = Image.open(uploaded_file)
+                image = ImageOps.exif_transpose(raw_pil).convert("RGB")
                 img_b64 = image_to_base64_preview(image)
+
+                pts_to_send = st.session_state["points"] + ([st.session_state["wb_point"]] if use_wb else [])
+                expected_len = 4 if use_wb else 3
 
                 returned_pts = draggable_points(
                     image_b64=img_b64,
-                    points=st.session_state["points"],
-                    default=st.session_state["points"],
-                    key=f"dp_{file_id}_{st.session_state['reset_seq']}"
+                    points=pts_to_send,
+                    default=pts_to_send,
+                    key=f"dp_{file_id}_{st.session_state['reset_seq']}_{int(use_wb)}"
                 )
 
-                if returned_pts is not None and len(returned_pts) == 3:
-                    st.session_state["points"] = returned_pts
+                if returned_pts is not None and len(returned_pts) == expected_len:
+                    st.session_state["points"] = returned_pts[:3]
+                    if use_wb:
+                        st.session_state["wb_point"] = returned_pts[3]
 
                 if st.button("🔄 Reset Posisi Awal (Atas • Tengah • Bawah)", use_container_width=True):
                     st.session_state["points"] = [p[:] for p in DEFAULT_POINTS]
+                    st.session_state["wb_point"] = DEFAULT_WB_POINT[:]
                     st.session_state["reset_seq"] += 1
                     st.rerun()
             else:
@@ -559,13 +633,45 @@ with tab_cek:
             img_array = np.array(image)
             pts = st.session_state["points"]
 
-            r1, g1, b1 = get_rgb_at_point(img_array, pts[0][0], pts[0][1])
-            r2, g2, b2 = get_rgb_at_point(img_array, pts[1][0], pts[1][1])
-            r3, g3, b3 = get_rgb_at_point(img_array, pts[2][0], pts[2][1])
+            # Ekstraksi float mentah dari 3 titik
+            raw_1 = get_rgb_at_point_float(img_array, pts[0][0], pts[0][1])
+            raw_2 = get_rgb_at_point_float(img_array, pts[1][0], pts[1][1])
+            raw_3 = get_rgb_at_point_float(img_array, pts[2][0], pts[2][1])
 
-            r_avg = round((r1 + r2 + r3) / 3)
-            g_avg = round((g1 + g2 + g3) / 3)
-            b_avg = round((b1 + b2 + b3) / 3)
+            # Validasi kerataan pencahayaan pada 3 titik mentah
+            is_uniform, delta_l, max_spread = check_lighting_uniformity([raw_1, raw_2, raw_3])
+            if is_uniform:
+                st.success(f"💡 Pencahayaan antar 3 titik merata (selisih kecerahan: {delta_l:.1f}).")
+            else:
+                st.warning(
+                    f"⚠️ Pencahayaan antar 3 titik kurang merata "
+                    f"(selisih kecerahan: {delta_l:.1f}, selisih kanal maks: {max_spread:.1f}). "
+                    f"Geser titik T1–T3 agar terhindar dari silau lampu atau bayangan."
+                )
+
+            # Opsional: Kalibrasi White Balance dari titik WB
+            if use_wb:
+                wb_pt = st.session_state["wb_point"]
+                wb_rgb = get_rgb_at_point_float(img_array, wb_pt[0], wb_pt[1], radius=5)
+                if min(wb_rgb) < 100:
+                    st.warning(
+                        f"⚠️ Titik referensi WB ({wb_rgb[0]:.0f}, {wb_rgb[1]:.0f}, {wb_rgb[2]:.0f}) tampak gelap. "
+                        f"Pastikan titik ungu WB berada di latar putih yang terang."
+                    )
+                p1 = apply_white_balance(raw_1, wb_rgb)
+                p2 = apply_white_balance(raw_2, wb_rgb)
+                p3 = apply_white_balance(raw_3, wb_rgb)
+                st.caption(
+                    f"🎯 Kalibrasi WB aktif — Referensi Putih terdeteksi: "
+                    f"R={wb_rgb[0]:.1f}, G={wb_rgb[1]:.1f}, B={wb_rgb[2]:.1f}"
+                )
+            else:
+                p1, p2, p3 = raw_1, raw_2, raw_3
+
+            # Rata-rata RGB dengan presisi desimal (float)
+            r_avg = float(np.mean([p1[0], p2[0], p3[0]]))
+            g_avg = float(np.mean([p1[1], p2[1], p3[1]]))
+            b_avg = float(np.mean([p1[2], p2[2], p3[2]]))
 
             st.session_state["last_sample"] = {
                 "R": r_avg,
@@ -577,37 +683,44 @@ with tab_cek:
             st.markdown(f"""
             <div class="swatch-grid">
                 <div class="swatch-item">
-                    <div class="swatch-circle" style="background:rgb({r1},{g1},{b1});"></div>
+                    <div class="swatch-circle" style="background:rgb({int(round(p1[0]))},{int(round(p1[1]))},{int(round(p1[2]))});"></div>
                     <div class="swatch-title">T1 (Atas)</div>
-                    <div class="swatch-rgb">{r1}, {g1}, {b1}</div>
+                    <div class="swatch-rgb">{p1[0]:.1f}, {p1[1]:.1f}, {p1[2]:.1f}</div>
                 </div>
                 <div class="swatch-item">
-                    <div class="swatch-circle" style="background:rgb({r2},{g2},{b2});"></div>
+                    <div class="swatch-circle" style="background:rgb({int(round(p2[0]))},{int(round(p2[1]))},{int(round(p2[2]))});"></div>
                     <div class="swatch-title">T2 (Tengah)</div>
-                    <div class="swatch-rgb">{r2}, {g2}, {b2}</div>
+                    <div class="swatch-rgb">{p2[0]:.1f}, {p2[1]:.1f}, {p2[2]:.1f}</div>
                 </div>
                 <div class="swatch-item">
-                    <div class="swatch-circle" style="background:rgb({r3},{g3},{b3});"></div>
+                    <div class="swatch-circle" style="background:rgb({int(round(p3[0]))},{int(round(p3[1]))},{int(round(p3[2]))});"></div>
                     <div class="swatch-title">T3 (Bawah)</div>
-                    <div class="swatch-rgb">{r3}, {g3}, {b3}</div>
+                    <div class="swatch-rgb">{p3[0]:.1f}, {p3[1]:.1f}, {p3[2]:.1f}</div>
                 </div>
                 <div class="swatch-item highlight">
-                    <div class="swatch-circle" style="background:rgb({r_avg},{g_avg},{b_avg});"></div>
+                    <div class="swatch-circle" style="background:rgb({int(round(r_avg))},{int(round(g_avg))},{int(round(b_avg))});"></div>
                     <div class="swatch-title">Rata-rata RGB</div>
-                    <div class="swatch-rgb"><b>{r_avg}, {g_avg}, {b_avg}</b></div>
+                    <div class="swatch-rgb"><b>{r_avg:.2f}, {g_avg:.2f}, {b_avg:.2f}</b></div>
                 </div>
             </div>
             """, unsafe_allow_html=True)
 
-            p_clip = int(np.clip(pemanasan_ke, df_train["Pemanasan_Ke"].min(), df_train["Pemanasan_Ke"].max()))
-            r_clip = int(np.clip(r_avg, df_train["R"].min(), df_train["R"].max()))
-            g_clip = int(np.clip(g_avg, df_train["G"].min(), df_train["G"].max()))
-            b_clip = int(np.clip(b_avg, df_train["B"].min(), df_train["B"].max()))
+            # Clipping dengan presisi desimal (float) ke rentang dataset training
+            p_clip = float(np.clip(pemanasan_ke, df_train["Pemanasan_Ke"].min(), df_train["Pemanasan_Ke"].max()))
+            r_clip = float(np.clip(r_avg, df_train["R"].min(), df_train["R"].max()))
+            g_clip = float(np.clip(g_avg, df_train["G"].min(), df_train["G"].max()))
+            b_clip = float(np.clip(b_avg, df_train["B"].min(), df_train["B"].max()))
 
-            if (p_clip, r_clip, g_clip, b_clip) != (pemanasan_ke, r_avg, g_avg, b_avg):
+            if (
+                round(p_clip, 2) != round(float(pemanasan_ke), 2)
+                or round(r_clip, 2) != round(r_avg, 2)
+                or round(g_clip, 2) != round(g_avg, 2)
+                or round(b_clip, 2) != round(b_avg, 2)
+            ):
                 st.caption(
-                    f"ℹ️ Penyesuaian pencahayaan/rentang dataset diterapkan: "
-                    f"({pemanasan_ke}, {r_avg}, {g_avg}, {b_avg}) → ({p_clip}, {r_clip}, {g_clip}, {b_clip})"
+                    f"ℹ️ Penyesuaian rentang dataset diterapkan (desimal): "
+                    f"({pemanasan_ke}, {r_avg:.2f}, {g_avg:.2f}, {b_avg:.2f}) → "
+                    f"({p_clip:.0f}, {r_clip:.2f}, {g_clip:.2f}, {b_clip:.2f})"
                 )
 
             input_df = pd.DataFrame([{
@@ -660,7 +773,7 @@ with tab_cek:
                 with c_p1:
                     st.progress(nilai_prob, text=f"{nama_kls}")
                 with c_p2:
-                    st.markdown(f"**{nilai_prob*100:.1f}%**")
+                    st.markdown(f"**{nilai_prob*100:.2f}%**")
 
         else:
             st.markdown("""
@@ -670,7 +783,7 @@ with tab_cek:
                 <div style="color: #64748B; font-size: 0.9rem; margin-top: 0.3rem;">
                     1. Isi berapa kali minyak sudah digunakan.<br/>
                     2. Ambil atau unggah foto minyak goreng.<br/>
-                    3. Geser titik T1, T2, dan T3 untuk melihat hasil prediksi.
+                    3. Geser titik T1, T2, dan T3 (serta titik WB jika diaktifkan) untuk melihat hasil prediksi.
                 </div>
             </div>
             """, unsafe_allow_html=True)
@@ -708,29 +821,38 @@ with tab_data:
         st.dataframe(df_train.head(30), use_container_width=True)
 
 # ------------------------------------------
-# TAB 3: PANDUAN FOTO
+# TAB 3: PANDUAN & SETELAN KAMERA
 # ------------------------------------------
 with tab_panduan:
-    st.subheader("📖 Tips Foto Agar Pembacaan RGB Akurat")
+    st.subheader("📖 Panduan Kamera Standar & Pengambilan Foto")
     p1, p2, p3 = st.columns(3)
     with p1:
         st.markdown("""
         <div class="ui-card">
-            <h4>1. Wadah Netral / Putih</h4>
-            <p style="font-size:0.9rem; color:#475569;">Tuangkan minyak ke wadah bening di atas alas putih agar warna asli minyak terbaca akurat.</p>
+            <h4>1. Setelan Kamera Manual (Pro)</h4>
+            <p style="font-size:0.88rem; color:#475569;">
+                • <b>Matikan AI &amp; HDR</b> agar warna tidak dipoles otomatis.<br/>
+                • <b>Kunci White Balance di 5000K</b>.<br/>
+                • <b>Kunci ISO 200 &amp; Shutter Speed 1/200</b>.<br/>
+                Lalu unggah foto lewat menu <i>Upload dari Galeri</i>.
+            </p>
         </div>
         """, unsafe_allow_html=True)
     with p2:
         st.markdown("""
         <div class="ui-card">
-            <h4>2. Cahaya Terang Merata</h4>
-            <p style="font-size:0.9rem; color:#475569;">Hindari bayangan gelap dan pantulan langsung lampu (silau putih) pada titik sampel.</p>
+            <h4>2. Wadah Netral &amp; Kalibrasi WB</h4>
+            <p style="font-size:0.88rem; color:#475569;">
+                Tuangkan minyak ke wadah bening di atas kertas HVS/piring putih. Jika pencahayaan ruangan agak kekuningan/kebiruan, aktifkan <b>Kalibrasi Latar Putih (WB)</b> dan geser titik ungu ke kertas putih.
+            </p>
         </div>
         """, unsafe_allow_html=True)
     with p3:
         st.markdown("""
         <div class="ui-card">
-            <h4>3. Geser Titik T1–T3</h4>
-            <p style="font-size:0.9rem; color:#475569;">Sentuh &amp; geser lingkaran <b>T1 (Atas)</b>, <b>T2 (Tengah)</b>, dan <b>T3 (Bawah)</b> tepat di atas cairan minyak.</p>
+            <h4>3. Kerataan Cahaya 3 Titik</h4>
+            <p style="font-size:0.88rem; color:#475569;">
+                Geser titik <b>T1, T2, dan T3</b> pada area minyak yang bebas silau lampu dan bebas bayangan hingga indikator aplikasi menyatakan <i>Pencahayaan merata</i>.
+            </p>
         </div>
         """, unsafe_allow_html=True)
