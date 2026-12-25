@@ -21,7 +21,7 @@ except ImportError:
     HAS_FPDF = False
 
 # ==========================================
-# 1. KONFIGURASI HALAMAN
+# 1. KONFIGURASI HALAMAN & NAMA FILE DATASET
 # ==========================================
 st.set_page_config(
     page_title="PalmOil AI | Cek Kualitas Minyak Goreng",
@@ -30,9 +30,13 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
-CSV_FILENAME = "Simulasi Dataset Naive Bayes - Minyak Goreng Sawit RGB - Dataset_Training.csv"
-MODEL_FILENAME = "model_nb_minyak.joblib"
-DEFAULT_POINTS = [[50.0, 25.0], [50.0, 50.0], [50.0, 75.0]]  # Fallback Atas, Tengah, Bawah
+STANDAR_CSV_FILENAME = "Simulasi Dataset Naive Bayes - Minyak Goreng Sawit RGB - Dataset_Training.csv"
+STANDAR_MODEL_FILENAME = "model_nb_minyak.joblib"
+
+WAJAN_CSV_FILENAME = "Dataset_Wajan.csv"          # <-- Sesuaikan jika nama CSV wajan Anda berbeda
+WAJAN_MODEL_FILENAME = "model_nb_wajan.joblib"
+
+DEFAULT_POINTS = [[50.0, 25.0], [50.0, 50.0], [50.0, 75.0]]
 DEFAULT_WB_POINT = [15.0, 15.0]
 
 LIGHTING_PRESETS = {
@@ -92,7 +96,7 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
   <div class="wrapper">
     <canvas id="canvas"></canvas>
     <div class="hint" id="hintText">
-      👆 Titik <b>T1 (Atas)</b>, <b>T2 (Tengah)</b>, dan <b>T3 (Bawah)</b> ditempatkan otomatis — geser (drag &amp; drop) jika perlu
+      🔍 Titik otomatis terpasang — geser <b>T1–T3</b> jika perlu (Kaca Pembesar aktif saat digeser)
     </div>
   </div>
 
@@ -386,12 +390,12 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
 
 @st.cache_resource
 def init_draggable_component():
-    comp_dir = os.path.join(tempfile.gettempdir(), "palmoil_draggable_points_v6")
+    comp_dir = os.path.join(tempfile.gettempdir(), "palmoil_draggable_points_v7")
     os.makedirs(comp_dir, exist_ok=True)
     html_path = os.path.join(comp_dir, "index.html")
     with open(html_path, "w", encoding="utf-8") as f:
         f.write(DRAGGABLE_HTML)
-    return components.declare_component("draggable_points_v6", path=comp_dir)
+    return components.declare_component("draggable_points_v7", path=comp_dir)
 
 draggable_points = init_draggable_component()
 
@@ -441,6 +445,15 @@ st.markdown("""
         color: #78350F;
         margin-bottom: 0.75rem;
         line-height: 1.5;
+    }
+    .scene-badge {
+        background-color: #EFF6FF;
+        border: 1px solid #BFDBFE;
+        color: #1E40AF;
+        border-radius: 10px;
+        padding: 0.6rem 0.85rem;
+        font-size: 0.86rem;
+        margin-bottom: 0.75rem;
     }
     .lock-card {
         background-color: #F8FAFC;
@@ -525,25 +538,9 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ==========================================
-# 4. LOAD DATASET & MODEL NAIVE BAYES
+# 4. LOAD DUAL DATASET & DUAL MODEL (WADAH PUTIH + WAJAN)
 # ==========================================
-@st.cache_data
-def load_dataset():
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    csv_path = os.path.join(base_dir, CSV_FILENAME)
-    return pd.read_csv(csv_path)
-
-@st.cache_resource
-def load_or_train_model():
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    model_path = os.path.join(base_dir, MODEL_FILENAME)
-
-    if os.path.exists(model_path):
-        loaded = joblib.load(model_path)
-        if isinstance(loaded, Pipeline):
-            return loaded, "Kaggle Pipeline (.joblib)"
-
-    df = load_dataset()
+def train_pipeline_from_df(df):
     X = df[["Pemanasan_Ke", "R", "G", "B"]]
     y = df["Kualitas"]
     pipe = Pipeline([
@@ -551,19 +548,91 @@ def load_or_train_model():
         ("nb", GaussianNB(var_smoothing=0.2))
     ])
     pipe.fit(X, y)
-    return pipe, "Naive Bayes Terkalibrasi (CSV)"
+    return pipe
+
+@st.cache_resource
+def load_all_datasets_and_models():
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    resources = {}
+
+    # 1. Dataset & Model Standar (Wadah Putih)
+    std_csv_path = os.path.join(base_dir, STANDAR_CSV_FILENAME)
+    std_df = pd.read_csv(std_csv_path)
+    std_model_path = os.path.join(base_dir, STANDAR_MODEL_FILENAME)
+    if os.path.exists(std_model_path):
+        loaded_std = joblib.load(std_model_path)
+        std_model = loaded_std if isinstance(loaded_std, Pipeline) else train_pipeline_from_df(std_df)
+    else:
+        std_model = train_pipeline_from_df(std_df)
+    resources["Wadah Putih"] = {"df": std_df, "model": std_model, "csv_name": STANDAR_CSV_FILENAME}
+
+    # 2. Dataset & Model Wajan (Penggorengan)
+    wajan_csv_path = os.path.join(base_dir, WAJAN_CSV_FILENAME)
+    if os.path.exists(wajan_csv_path):
+        wajan_df = pd.read_csv(wajan_csv_path)
+        wajan_model_path = os.path.join(base_dir, WAJAN_MODEL_FILENAME)
+        if os.path.exists(wajan_model_path):
+            loaded_wajan = joblib.load(wajan_model_path)
+            wajan_model = loaded_wajan if isinstance(loaded_wajan, Pipeline) else train_pipeline_from_df(wajan_df)
+        else:
+            wajan_model = train_pipeline_from_df(wajan_df)
+        resources["Wajan"] = {"df": wajan_df, "model": wajan_model, "csv_name": WAJAN_CSV_FILENAME}
+
+    return resources
 
 try:
-    df_train = load_dataset()
-    model, model_source = load_or_train_model()
+    RESOURCES = load_all_datasets_and_models()
 except Exception as e:
     st.error(f"Gagal memuat dataset atau model: {e}")
-    st.info(f"Pastikan file '{CSV_FILENAME}' berada di folder yang sama dengan app.py.")
+    st.info(f"Pastikan file '{STANDAR_CSV_FILENAME}' berada satu folder dengan app.py.")
     st.stop()
 
 # ==========================================
-# 5. FUNGSI DETEKSI GELEMBUNG/REMAH, KALIBRASI, PREDIKSI & PDF
+# 5. DETEKTOR SCENE (WAJAN vs WADAH PUTIH) & FUNGSI CITRA
 # ==========================================
+def detect_photo_scene(pil_img):
+    """Mendeteksi otomatis apakah gambar berupa wajan/penggorengan atau wadah berlatar putih."""
+    small = pil_img.copy()
+    small.thumbnail((160, 160))
+    arr = np.array(small, dtype=np.float32)
+    h, w, _ = arr.shape
+    if h < 20 or w < 20:
+        return "Wadah Putih"
+
+    r = arr[:, :, 0]
+    g = arr[:, :, 1]
+    b = arr[:, :, 2]
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    sat = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
+
+    border_mask = np.zeros((h, w), dtype=bool)
+    border_mask[:int(h * 0.20), :] = True
+    border_mask[int(h * 0.85):, :] = True
+    border_mask[:, :int(w * 0.15)] = True
+    border_mask[:, int(w * 0.85):] = True
+
+    b_lum = lum[border_mask]
+    b_sat = sat[border_mask]
+
+    bright_white_ratio = float(np.mean((b_lum > 195.0) & (b_sat < 24.0)))
+    dark_border_ratio = float(np.mean(b_lum < 125.0))
+    metal_gray_ratio = float(np.mean((b_lum >= 115.0) & (b_lum <= 205.0) & (b_sat < 20.0)))
+
+    oil_mask = (r > b + 10.0) & (r >= g - 5.0) & (lum > 20.0) & (lum < 235.0)
+    oil_coverage = float(np.mean(oil_mask))
+
+    wok_score = 0
+    if bright_white_ratio < 0.35:
+        wok_score += 2
+    if dark_border_ratio > 0.18:
+        wok_score += 2
+    if metal_gray_ratio > 0.22:
+        wok_score += 2
+    if oil_coverage > 0.35:
+        wok_score += 1
+
+    return "Wajan" if wok_score >= 3 else "Wadah Putih"
+
 def image_to_base64_preview(pil_img, max_width=640):
     w, h = pil_img.size
     if w > max_width:
@@ -785,7 +854,6 @@ def create_annotated_image_bytes(pil_img, pts):
     return buf
 
 def pdf_safe(text):
-    """Mengubah karakter non-Latin-1 (seperti en-dash atau emoji) agar aman untuk FPDF Helvetica."""
     replacements = {
         "–": "-",
         "—": "-",
@@ -803,7 +871,7 @@ def pdf_safe(text):
     return s.encode("latin-1", "ignore").decode("latin-1")
 
 def build_pdf_report(
-    pil_img, pts, pemanasan_ke, kalibrasi_label,
+    pil_img, pts, pemanasan_ke, scene_label, kalibrasi_label,
     p1, p2, p3, r_avg, g_avg, b_avg,
     prediksi, pesan, estimasi_sisa, prob_pairs
 ):
@@ -811,7 +879,6 @@ def build_pdf_report(
     pdf.add_page()
     pdf.set_auto_page_break(auto=True, margin=15)
 
-    # Header
     pdf.set_fill_color(217, 119, 6)
     pdf.rect(0, 0, 210, 28, "F")
     pdf.set_text_color(255, 255, 255)
@@ -825,18 +892,17 @@ def build_pdf_report(
     pdf.set_text_color(15, 23, 42)
     pdf.ln(10)
 
-    # Foto Sampel
     img_buf = create_annotated_image_bytes(pil_img, pts)
     y_img_start = pdf.get_y()
     pdf.image(img_buf, x=14, y=y_img_start, w=72)
 
-    # Ringkasan Pengukuran
     pdf.set_xy(94, y_img_start)
     pdf.set_font("Helvetica", "B", 12)
     pdf.cell(0, 7, pdf_safe("Ringkasan Pengukuran"), new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Helvetica", "", 10)
 
     rows_info = [
+        f"Mode Dataset        : {scene_label}",
         f"Frekuensi Pemakaian : {pemanasan_ke} kali",
         f"Kalibrasi Warna     : {kalibrasi_label}",
         f"Titik 1 (Atas)      : R={p1[0]:.1f}, G={p1[1]:.1f}, B={p1[2]:.1f}",
@@ -846,11 +912,10 @@ def build_pdf_report(
     ]
     for line in rows_info:
         pdf.set_x(94)
-        pdf.cell(0, 6.5, pdf_safe(line), new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(0, 6.2, pdf_safe(line), new_x="LMARGIN", new_y="NEXT")
 
     pdf.set_y(max(pdf.get_y() + 8, y_img_start + 68))
 
-    # Kotak Hasil Prediksi
     if prediksi == "Layak" and pemanasan_ke <= 5:
         pdf.set_fill_color(236, 253, 245)
         pdf.set_draw_color(16, 185, 129)
@@ -871,7 +936,6 @@ def build_pdf_report(
     pdf.multi_cell(0, 6.5, pdf_safe(f"Estimasi Sisa Pemakaian: {estimasi_sisa}"))
     pdf.ln(4)
 
-    # Tabel Probabilitas
     pdf.set_x(pdf.l_margin)
     pdf.set_font("Helvetica", "B", 11)
     pdf.cell(0, 7, pdf_safe("Tingkat Keyakinan Model:"), new_x="LMARGIN", new_y="NEXT")
@@ -894,6 +958,8 @@ if "reset_seq" not in st.session_state:
     st.session_state["reset_seq"] = 0
 if "last_file_id" not in st.session_state:
     st.session_state["last_file_id"] = None
+if "detected_scene" not in st.session_state:
+    st.session_state["detected_scene"] = "Wadah Putih"
 if "saved_test_data" not in st.session_state:
     st.session_state["saved_test_data"] = []
 
@@ -903,7 +969,7 @@ if "saved_test_data" not in st.session_state:
 st.markdown("""
 <div class="hero-banner">
     <h1>🫒 PalmOil AI — Deteksi Kualitas Minyak Goreng</h1>
-    <p>Analisis kelayakan minyak goreng sawit berbasis 3 titik sampel warna RGB, deteksi gelembung/remah otomatis, &amp; Naive Bayes.</p>
+    <p>Deteksi otomatis foto wajan vs wadah putih, 3 titik sampel warna RGB, &amp; Naive Bayes presisi desimal.</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -937,6 +1003,7 @@ with tab_cek:
         uploaded_file = None
         use_wb = False
         selected_preset = list(LIGHTING_PRESETS.keys())[0]
+        active_scene = "Wadah Putih"
 
         if pemanasan_ke is None:
             st.markdown("""
@@ -981,9 +1048,35 @@ with tab_cek:
                     st.session_state["last_file_id"] = file_id
                     st.session_state["points"] = auto_detect_oil_points(image)
                     st.session_state["wb_point"] = auto_detect_wb_point(image)
+                    st.session_state["detected_scene"] = detect_photo_scene(image)
 
                 st.markdown("---")
-                st.markdown('<span class="step-badge">LANGKAH 3 • TITIK SAMPEL & KALIBRASI</span>', unsafe_allow_html=True)
+                st.markdown('<span class="step-badge">LANGKAH 3 • MODE DATASET & KALIBRASI</span>', unsafe_allow_html=True)
+
+                detected = st.session_state["detected_scene"]
+                mode_pilihan = st.selectbox(
+                    "📂 Pemilihan Dataset:",
+                    [
+                        f"🤖 Otomatis (Terdeteksi: {detected})",
+                        "🥣 Dataset Wadah Putih (Standar)",
+                        "🍳 Dataset Wajan / Penggorengan"
+                    ],
+                    help="Secara otomatis mendeteksi foto wajan atau wadah putih, dan mengganti dataset yang dipakai."
+                )
+
+                if "Wajan" in mode_pilihan and "Otomatis" not in mode_pilihan:
+                    active_scene = "Wajan"
+                elif "Wadah Putih" in mode_pilihan and "Otomatis" not in mode_pilihan:
+                    active_scene = "Wadah Putih"
+                else:
+                    active_scene = detected
+
+                if active_scene == "Wajan" and "Wajan" not in RESOURCES:
+                    st.warning(
+                        f"⚠️ Terdeteksi foto **Wajan**, tetapi file `{WAJAN_CSV_FILENAME}` belum ditemukan di folder GitHub. "
+                        f"Sementara menggunakan dataset standar."
+                    )
+                    active_scene = "Wadah Putih"
 
                 use_wb = st.checkbox(
                     "🎯 Aktifkan Kalibrasi Latar Putih (White Balance Reference)",
@@ -994,8 +1087,7 @@ with tab_cek:
                 selected_preset = st.selectbox(
                     "🎛️ Preset Kalibrasi Cepat Kondisi Ruangan:",
                     list(LIGHTING_PRESETS.keys()),
-                    disabled=use_wb,
-                    help="Otomatis menyesuaikan warna jika tidak memakai titik WB manual."
+                    disabled=use_wb
                 )
 
                 init_pts = st.session_state["points"] + ([st.session_state["wb_point"]] if use_wb else [])
@@ -1018,6 +1110,7 @@ with tab_cek:
                 if st.button("🔄 Deteksi Ulang Otomatis (Atas • Tengah • Bawah)", use_container_width=True):
                     st.session_state["points"] = auto_detect_oil_points(image)
                     st.session_state["wb_point"] = auto_detect_wb_point(image)
+                    st.session_state["detected_scene"] = detect_photo_scene(image)
                     st.session_state["reset_seq"] += 1
                     st.rerun()
             else:
@@ -1027,6 +1120,18 @@ with tab_cek:
         st.markdown('<span class="step-badge">HASIL ANALISIS RGB & AI</span>', unsafe_allow_html=True)
 
         if pemanasan_ke is not None and uploaded_file is not None:
+            active_res = RESOURCES[active_scene]
+            df_active = active_res["df"]
+            model_active = active_res["model"]
+            csv_active_name = active_res["csv_name"]
+
+            ikon_scene = "🍳" if active_scene == "Wajan" else "🥣"
+            st.markdown(f"""
+            <div class="scene-badge">
+                {ikon_scene} <b>Dataset Aktif:</b> {active_scene} &nbsp;|&nbsp; <span style="font-size:0.8em;">({len(df_active)} data training)</span>
+            </div>
+            """, unsafe_allow_html=True)
+
             img_array = np.array(image)
             pts = st.session_state["points"]
 
@@ -1066,7 +1171,8 @@ with tab_cek:
                 "R": r_avg,
                 "G": g_avg,
                 "B": b_avg,
-                "Pemanasan": pemanasan_ke
+                "Pemanasan": pemanasan_ke,
+                "Scene": active_scene
             }
 
             st.markdown(f"""
@@ -1094,10 +1200,10 @@ with tab_cek:
             </div>
             """, unsafe_allow_html=True)
 
-            p_clip = float(np.clip(pemanasan_ke, df_train["Pemanasan_Ke"].min(), df_train["Pemanasan_Ke"].max()))
-            r_clip = float(np.clip(r_avg, df_train["R"].min(), df_train["R"].max()))
-            g_clip = float(np.clip(g_avg, df_train["G"].min(), df_train["G"].max()))
-            b_clip = float(np.clip(b_avg, df_train["B"].min(), df_train["B"].max()))
+            p_clip = float(np.clip(pemanasan_ke, df_active["Pemanasan_Ke"].min(), df_active["Pemanasan_Ke"].max()))
+            r_clip = float(np.clip(r_avg, df_active["R"].min(), df_active["R"].max()))
+            g_clip = float(np.clip(g_avg, df_active["G"].min(), df_active["G"].max()))
+            b_clip = float(np.clip(b_avg, df_active["B"].min(), df_active["B"].max()))
 
             input_df = pd.DataFrame([{
                 "Pemanasan_Ke": p_clip,
@@ -1106,7 +1212,7 @@ with tab_cek:
                 "B": b_clip
             }])
 
-            prediksi, probabilitas, kelas_model = predict_weighted_naive_bayes(model, input_df)
+            prediksi, probabilitas, kelas_model = predict_weighted_naive_bayes(model_active, input_df)
 
             if prediksi == "Layak":
                 if pemanasan_ke > 5:
@@ -1134,7 +1240,7 @@ with tab_cek:
 
             st.markdown(f"""
             <div class="result-card {css_cls}">
-                <div style="font-size:0.78rem; font-weight:700; opacity:0.8;">PREDIKSI NAIVE BAYES ({model_source.upper()})</div>
+                <div style="font-size:0.78rem; font-weight:700; opacity:0.8;">PREDIKSI NAIVE BAYES ({active_scene.upper()})</div>
                 <div class="result-status">{icon} Kualitas: {prediksi}</div>
                 <p class="result-desc">{pesan}</p>
             </div>
@@ -1160,7 +1266,7 @@ with tab_cek:
 
             if HAS_FPDF:
                 pdf_bytes = build_pdf_report(
-                    image, pts, pemanasan_ke, kalibrasi_label,
+                    image, pts, pemanasan_ke, active_scene, kalibrasi_label,
                     p1, p2, p3, r_avg, g_avg, b_avg,
                     prediksi, pesan, estimasi_sisa, prob_pairs
                 )
@@ -1171,39 +1277,38 @@ with tab_cek:
                     mime="application/pdf",
                     use_container_width=True
                 )
-            else:
-                st.info("Tambahkan 'fpdf2' di requirements.txt untuk mengaktifkan tombol Export ke PDF.")
 
-            with st.expander("💾 Laporkan / Simpan Data Uji (Untuk Dataset Kaggle)"):
-                st.caption("Simpan hasil pembacaan RGB ini beserta kondisi sebenarnya untuk memperkaya dataset training Kaggle.")
+            with st.expander("💾 Laporkan / Simpan Data Uji (Siap Tambah ke CSV)"):
+                st.caption(f"Data akan diberi nomor ID_Data lanjutan dari `{csv_active_name}`.")
                 c_u1, c_u2 = st.columns(2)
                 with c_u1:
-                    id_uji = st.text_input("ID Sampel Uji", value=f"UJI_{len(st.session_state['saved_test_data']) + 1:02d}")
+                    prefix = "W" if active_scene == "Wajan" else "U"
+                    id_uji = st.text_input("ID Sampel Uji", value=f"{prefix}{len(st.session_state['saved_test_data']) + 1:02d}")
                 with c_u2:
                     opsi_kualitas = ["Layak", "Kurang Layak", "Tidak Layak"]
                     idx_def = opsi_kualitas.index(prediksi) if prediksi in opsi_kualitas else 0
                     label_asli = st.selectbox("Kondisi Sebenarnya (Label):", opsi_kualitas, index=idx_def)
 
                 if st.button("➕ Simpan Data Uji ke Daftar", use_container_width=True):
+                    next_id_data = int(df_active["ID_Data"].max()) + len(st.session_state["saved_test_data"]) + 1
                     st.session_state["saved_test_data"].append({
-                        "ID_Sampel": id_uji.strip() or "UJI",
+                        "ID_Data": next_id_data,
+                        "ID_Sampel": id_uji.strip() or prefix,
                         "Pemanasan_Ke": int(pemanasan_ke),
                         "R": round(r_avg, 2),
                         "G": round(g_avg, 2),
                         "B": round(b_avg, 2),
                         "Kualitas": label_asli,
-                        "Prediksi_AI": prediksi,
-                        "Kalibrasi": kalibrasi_label,
-                        "Waktu": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        "Dataset_Tujuan": active_scene
                     })
-                    st.success(f"Data uji '{id_uji}' berhasil disimpan!")
+                    st.success(f"Data uji '{id_uji}' (ID_Data={next_id_data}) berhasil disimpan!")
 
                 if st.session_state["saved_test_data"]:
                     df_saved = pd.DataFrame(st.session_state["saved_test_data"])
                     st.dataframe(df_saved, hide_index=True, use_container_width=True)
 
-                    df_kaggle_ready = df_saved[["ID_Sampel", "Pemanasan_Ke", "R", "G", "B", "Kualitas"]]
-                    csv_bytes = df_kaggle_ready.to_csv(index=False).encode("utf-8")
+                    df_csv_ready = df_saved[["ID_Data", "ID_Sampel", "Pemanasan_Ke", "R", "G", "B", "Kualitas"]]
+                    csv_bytes = df_csv_ready.to_csv(index=False).encode("utf-8")
 
                     c_dl1, c_dl2 = st.columns(2)
                     with c_dl1:
@@ -1227,7 +1332,7 @@ with tab_cek:
                 <div style="color: #64748B; font-size: 0.9rem; margin-top: 0.3rem;">
                     1. Isi berapa kali minyak sudah digunakan.<br/>
                     2. Ambil atau unggah foto minyak goreng.<br/>
-                    3. Titik T1, T2, dan T3 akan otomatis diarahkan ke minyak (dilengkapi kaca pembesar saat digeser).
+                    3. Aplikasi otomatis mendeteksi foto wajan atau wadah putih dan menyesuaikan datasetnya.
                 </div>
             </div>
             """, unsafe_allow_html=True)
@@ -1236,19 +1341,26 @@ with tab_cek:
 # TAB 2: ANALISIS & DATASET KAGGLE
 # ------------------------------------------
 with tab_data:
-    st.subheader("📊 Perbandingan dengan Dataset Training Kaggle")
+    st.subheader("📊 Perbandingan dengan Dataset Training")
+    pilihan_view = st.radio(
+        "Pilih Dataset untuk Ditampilkan:",
+        list(RESOURCES.keys()),
+        horizontal=True
+    )
+    df_view = RESOURCES[pilihan_view]["df"]
+
     m1, m2, m3 = st.columns(3)
-    m1.metric("Total Data Training", f"{len(df_train)} Baris")
-    m2.metric("Jumlah Batch Sampel", f"{df_train['ID_Sampel'].nunique()} Sampel")
-    m3.metric("Sumber Model", model_source)
+    m1.metric("Total Data Training", f"{len(df_view)} Baris")
+    m2.metric("Jumlah Batch Sampel", f"{df_view['ID_Sampel'].nunique()} Sampel")
+    m3.metric("File Aktif", pilihan_view)
 
     fig = px.scatter_3d(
-        df_train, x="R", y="G", z="B",
+        df_view, x="R", y="G", z="B",
         color="Kualitas",
         color_discrete_map={"Layak": "#10B981", "Kurang Layak": "#F59E0B", "Tidak Layak": "#EF4444"},
         opacity=0.65,
         hover_data=["Pemanasan_Ke", "ID_Sampel"],
-        title="Peta Sebaran Warna RGB Dataset Kaggle"
+        title=f"Peta Sebaran Warna RGB — Dataset {pilihan_view}"
     )
     if "last_sample" in st.session_state:
         s = st.session_state["last_sample"]
@@ -1262,7 +1374,7 @@ with tab_data:
     st.plotly_chart(fig, use_container_width=True)
 
     with st.expander("Lihat Sampel Tabel Dataset Training"):
-        st.dataframe(df_train.head(30), use_container_width=True)
+        st.dataframe(df_view.head(30), use_container_width=True)
 
 # ------------------------------------------
 # TAB 3: PANDUAN & SETELAN KAMERA
@@ -1285,9 +1397,9 @@ with tab_panduan:
     with p2:
         st.markdown("""
         <div class="ui-card">
-            <h4>2. Kalibrasi WB &amp; Preset Cahaya</h4>
+            <h4>2. Pemilihan Dataset Otomatis</h4>
             <p style="font-size:0.88rem; color:#475569;">
-                Gunakan wadah bening di atas kertas putih. Pilih <b>Preset Kalibrasi Cepat</b> sesuai lampu ruangan, atau aktifkan <b>Kalibrasi WB</b> dan arahkan titik ungu ke kertas putih.
+                Aplikasi otomatis membedakan foto <b>Wadah Putih</b> dan foto <b>Langsung di Wajan</b>, lalu mengganti model Naive Bayes sesuai datasetnya.
             </p>
         </div>
         """, unsafe_allow_html=True)
