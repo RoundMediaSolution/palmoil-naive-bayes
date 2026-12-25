@@ -1,0 +1,181 @@
+ID_Data,ID_Sampel,Pemanasan_Ke,R,G,B,Kualitas
+1,S01,1,169,120,80,Layak
+2,S01,2,157,122,76,Layak
+3,S01,3,158,117,81,Layak
+4,S01,4,146,113,67,Kurang Layak
+5,S01,5,147,106,64,Kurang Layak
+6,S01,6,143,100,62,Kurang Layak
+7,S01,7,142,99,62,Kurang Layak
+8,S01,8,135,90,53,Tidak Layak
+9,S01,9,140,88,49,Tidak Layak
+10,S01,10,134,88,52,Tidak Layak
+11,S01,11,129,80,47,Tidak Layak
+12,S01,12,125,79,43,Tidak Layak
+13,S01,13,125,64,38,Tidak Layak
+14,S01,14,115,66,43,Tidak Layak
+15,S01,15,121,55,32,Tidak Layak
+16,S02,1,157,129,86,Layak
+17,S02,2,146,119,72,Layak
+18,S02,3,150,123,70,Layak
+19,S02,4,149,112,70,Kurang Layak
+20,S02,5,140,107,59,Kurang Layak
+21,S02,6,136,105,63,Kurang Layak
+22,S02,7,139,100,55,Kurang Layak
+23,S02,8,122,88,48,Tidak Layak
+24,S02,9,131,87,49,Tidak Layak
+25,S02,10,124,91,43,Tidak Layak
+26,S02,11,117,81,48,Tidak Layak
+27,S02,12,122,80,38,Tidak Layak
+28,S02,13,117,72,39,Tidak Layak
+29,S02,14,123,70,30,Tidak Layak
+30,S02,15,112,74,36,Tidak Layak
+31,S03,1,161,124,71,Layak
+32,S03,2,160,112,68,Layak
+33,S03,3,161,123,80,Layak
+34,S03,4,148,98,65,Kurang Layak
+35,S03,5,148,101,59,Kurang Layak
+36,S03,6,147,98,52,Kurang Layak
+37,S03,7,140,94,60,Kurang Layak
+38,S03,8,127,71,31,Tidak Layak
+39,S03,9,148,82,49,Tidak Layak
+40,S03,10,138,83,42,Tidak Layak
+41,S03,11,127,79,37,Tidak Layak
+42,S03,12,120,74,42,Tidak Layak
+43,S03,13,124,70,38,Tidak Layak
+44,S03,14,119,70,31,Tidak Layak
+45,S03,15,119,55,20,Tidak Layak
+46,S04,1,168,118,69,Layak
+47,S04,2,169,131,79,Layak
+48,S04,3,159,112,67,Layak
+49,S04,4,147,102,55,Kurang Layak
+50,S04,5,142,106,51,Kurang Layak
+51,S04,6,138,96,58,Kurang Layak
+52,S04,7,161,107,58,Kurang Layak
+53,S04,8,135,83,47,Tidak Layak
+54,S04,9,145,94,40,Tidak Layak
+55,S04,10,120,78,42,Tidak Layak
+56,S04,11,121,73,28,Tidak Layak
+57,S04,12,116,70,30,Tidak Layak
+58,S04,13,110,61,41,Tidak Layak
+59,S04,14,127,89,52,Tidak Layak
+60,S04,15,112,63,33,Tidak Layak
+61,S05,1,161,131,67,Layak
+62,S05,2,143,109,60,Layak
+63,S05,3,139,108,55,Layak
+64,S05,4,130,104,52,Kurang Layak
+65,S05,5,139,100,46,Kurang Layak
+66,S05,6,110,71,40,Tidak Layak
+67,S05,7,126,80,49,Kurang Layak
+68,S05,8,114,83,43,Tidak Layak
+69,S05,9,115,81,38,Tidak Layak
+70,S05,10,122,64,36,Tidak Layak
+71,S05,11,112,72,27,Tidak Layak
+72,S05,12,118,62,37,Tidak Layak
+73,S05,13,104,61,29,Tidak Layak
+74,S05,14,105,72,34,Tidak Layak
+75,S05,15,109,62,30,Tidak Layak
+76,S06,1,137,109,60,Layak
+77,S06,2,144,109,61,Layak
+78,S06,3,135,87,52,Kurang Layak
+79,S06,4,135,86,47,Kurang Layak
+80,S06,5,120,82,51,Kurang Layak
+81,S06,6,128,69,48,Kurang Layak
+82,S06,7,123,86,34,Kurang Layak
+83,S06,8,121,65,49,Tidak Layak
+84,S06,9,119,67,44,Tidak Layak
+85,S06,10,112,67,39,Tidak Layak
+86,S06,11,107,62,37,Tidak Layak
+87,S06,12,98,58,41,Tidak Layak
+88,S06,13,96,57,35,Tidak Layak
+89,S06,14,106,57,33,Tidak Layak
+90,S06,15,109,47,17,Tidak Layak
+91,S07,1,135,105,57,Layak
+92,S07,2,141,108,61,Layak
+93,S07,3,122,101,55,Kurang Layak
+94,S07,4,135,97,58,Kurang Layak
+95,S07,5,130,88,51,Kurang Layak
+96,S07,6,110,70,39,Tidak Layak
+97,S07,7,125,74,41,Kurang Layak
+98,S07,8,104,76,48,Tidak Layak
+99,S07,9,97,65,36,Tidak Layak
+100,S07,10,107,79,40,Tidak Layak
+101,S07,11,105,61,34,Tidak Layak
+102,S07,12,91,57,17,Tidak Layak
+103,S07,13,104,61,25,Tidak Layak
+104,S07,14,96,55,26,Tidak Layak
+105,S07,15,98,54,30,Tidak Layak
+106,S08,1,153,101,50,Layak
+107,S08,2,141,98,51,Layak
+108,S08,3,138,93,44,Kurang Layak
+109,S08,4,135,87,38,Kurang Layak
+110,S08,5,136,87,40,Kurang Layak
+111,S08,6,125,90,37,Kurang Layak
+112,S08,7,125,73,28,Kurang Layak
+113,S08,8,123,70,33,Tidak Layak
+114,S08,9,117,82,27,Tidak Layak
+115,S08,10,114,68,23,Tidak Layak
+116,S08,11,106,63,17,Tidak Layak
+117,S08,12,93,45,12,Tidak Layak
+118,S08,13,107,52,22,Tidak Layak
+119,S08,14,99,40,8,Tidak Layak
+120,S08,15,104,43,7,Tidak Layak
+121,S09,1,132,99,34,Kurang Layak
+122,S09,2,130,91,44,Kurang Layak
+123,S09,3,129,84,42,Kurang Layak
+124,S09,4,115,80,43,Kurang Layak
+125,S09,5,126,79,42,Kurang Layak
+126,S09,6,115,87,31,Kurang Layak
+127,S09,7,107,78,23,Kurang Layak
+128,S09,8,103,79,17,Tidak Layak
+129,S09,9,92,64,29,Tidak Layak
+130,S09,10,98,65,28,Tidak Layak
+131,S09,11,101,67,27,Tidak Layak
+132,S09,12,95,72,23,Tidak Layak
+133,S09,13,85,52,16,Tidak Layak
+134,S09,14,83,50,20,Tidak Layak
+135,S09,15,84,48,24,Tidak Layak
+136,S10,1,134,68,38,Kurang Layak
+137,S10,2,122,72,29,Kurang Layak
+138,S10,3,131,66,37,Kurang Layak
+139,S10,4,112,63,28,Tidak Layak
+140,S10,5,127,55,28,Tidak Layak
+141,S10,6,121,52,32,Tidak Layak
+142,S10,7,98,48,27,Tidak Layak
+143,S10,8,109,54,19,Tidak Layak
+144,S10,9,97,57,23,Tidak Layak
+145,S10,10,101,51,27,Tidak Layak
+146,S10,11,97,39,25,Tidak Layak
+147,S10,12,94,37,16,Tidak Layak
+148,S10,13,89,36,28,Tidak Layak
+149,S10,14,67,22,4,Tidak Layak
+150,S10,15,78,32,25,Tidak Layak
+151,S11,1,114,72,46,Kurang Layak
+152,S11,2,110,73,49,Tidak Layak
+153,S11,3,97,80,55,Tidak Layak
+154,S11,4,101,72,46,Tidak Layak
+155,S11,5,91,60,42,Tidak Layak
+156,S11,6,89,50,36,Tidak Layak
+157,S11,7,94,59,39,Tidak Layak
+158,S11,8,86,51,37,Tidak Layak
+159,S11,9,82,58,27,Tidak Layak
+160,S11,10,84,53,21,Tidak Layak
+161,S11,11,80,49,26,Tidak Layak
+162,S11,12,77,65,35,Tidak Layak
+163,S11,13,70,54,34,Tidak Layak
+164,S11,14,65,44,27,Tidak Layak
+165,S11,15,75,41,26,Tidak Layak
+166,S12,1,101,55,0,Tidak Layak
+167,S12,2,129,85,35,Kurang Layak
+168,S12,3,114,75,12,Kurang Layak
+169,S12,4,96,48,6,Tidak Layak
+170,S12,5,111,57,14,Tidak Layak
+171,S12,6,95,51,16,Tidak Layak
+172,S12,7,93,57,17,Tidak Layak
+173,S12,8,86,50,18,Tidak Layak
+174,S12,9,97,46,3,Tidak Layak
+175,S12,10,89,53,7,Tidak Layak
+176,S12,11,87,52,11,Tidak Layak
+177,S12,12,68,51,12,Tidak Layak
+178,S12,13,67,43,9,Tidak Layak
+179,S12,14,79,38,0,Tidak Layak
+180,S12,15,71,32,13,Tidak Layak
