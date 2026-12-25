@@ -2,16 +2,23 @@ import os
 import io
 import base64
 import tempfile
+from datetime import datetime
 import joblib
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 import streamlit.components.v1 as components
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 from sklearn.naive_bayes import GaussianNB
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+
+try:
+    from fpdf import FPDF
+    HAS_FPDF = True
+except ImportError:
+    HAS_FPDF = False
 
 # ==========================================
 # 1. KONFIGURASI HALAMAN
@@ -26,10 +33,17 @@ st.set_page_config(
 CSV_FILENAME = "Simulasi Dataset Naive Bayes - Minyak Goreng Sawit RGB - Dataset_Training.csv"
 MODEL_FILENAME = "model_nb_minyak.joblib"
 DEFAULT_POINTS = [[50.0, 25.0], [50.0, 50.0], [50.0, 75.0]]  # Fallback Atas, Tengah, Bawah
-DEFAULT_WB_POINT = [15.0, 15.0]  # Titik Referensi Latar Putih (WB)
+DEFAULT_WB_POINT = [15.0, 15.0]
+
+LIGHTING_PRESETS = {
+    "☀️ Normal / Cahaya Siang (5000K)": (1.00, 1.00, 1.00),
+    "💡 Lampu Putih LED (Kurangi Bias Biru)": (1.03, 1.00, 0.86),
+    "🕯️ Lampu Kuning / Hangat": (0.92, 0.98, 1.15),
+    "🌙 Ruangan Agak Redup": (1.12, 1.12, 1.10),
+}
 
 # ==========================================
-# 2. KOMPONEN DRAG & DROP (STABIL / ANTI-LOMPAT)
+# 2. KOMPONEN DRAG & DROP + MAGNIFIER ZOOM 2.5x
 # ==========================================
 DRAGGABLE_HTML = r"""<!DOCTYPE html>
 <html lang="id">
@@ -121,6 +135,90 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
     ctx.closePath();
   }
 
+  function drawMagnifier(px, py, idx) {
+    const rMag = Math.max(42, Math.min(canvas.width, canvas.height) * 0.17);
+    const margin = Math.max(12, canvas.width * 0.025);
+    // Letakkan kaca pembesar di sisi atas yang berlawanan dengan posisi titik agar tidak tertutup jari
+    const mx = (px < canvas.width * 0.5) ? (canvas.width - rMag - margin) : (rMag + margin);
+    const my = rMag + margin;
+    const zoom = 2.5;
+    const srcHalf = rMag / zoom;
+
+    const sx0 = Math.max(0, px - srcHalf);
+    const sy0 = Math.max(0, py - srcHalf);
+    const sx1 = Math.min(canvas.width, px + srcHalf);
+    const sy1 = Math.min(canvas.height, py + srcHalf);
+    const sw = sx1 - sx0;
+    const sh = sy1 - sy0;
+
+    ctx.save();
+    // Bayangan luar kaca pembesar
+    ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.arc(mx, my, rMag, 0, Math.PI * 2);
+    ctx.fillStyle = "#0F172A";
+    ctx.fill();
+    ctx.restore();
+
+    // Isi zoom di dalam lingkaran
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(mx, my, rMag, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.fillStyle = "#0F172A";
+    ctx.fillRect(mx - rMag, my - rMag, rMag * 2, rMag * 2);
+
+    if (sw > 1 && sh > 1) {
+      const dx = mx + (sx0 - px) * zoom;
+      const dy = my + (sy0 - py) * zoom;
+      ctx.drawImage(img, sx0, sy0, sw, sh, dx, dy, sw * zoom, sh * zoom);
+    }
+
+    // Crosshair bidik di tengah magnifier
+    const crossColor = COLORS[idx] || "#F59E0B";
+    ctx.strokeStyle = "#FFFFFF";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(mx - 12, my); ctx.lineTo(mx + 12, my);
+    ctx.moveTo(mx, my - 12); ctx.lineTo(mx, my + 12);
+    ctx.stroke();
+
+    ctx.strokeStyle = crossColor;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(mx - 12, my); ctx.lineTo(mx + 12, my);
+    ctx.moveTo(mx, my - 12); ctx.lineTo(mx, my + 12);
+    ctx.stroke();
+    ctx.restore();
+
+    // Bingkai luar putih & warna titik
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(mx, my, rMag, 0, Math.PI * 2);
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "#FFFFFF";
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(mx, my, rMag - 2, 0, Math.PI * 2);
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = crossColor;
+    ctx.stroke();
+
+    // Badge label kecil di bawah magnifier
+    const tag = `${LABELS[idx]} • 2.5x`;
+    const fs = Math.max(11, Math.round(canvas.width * 0.025));
+    ctx.font = `bold ${fs}px sans-serif`;
+    const tw = ctx.measureText(tag).width;
+    ctx.fillStyle = crossColor;
+    drawRoundedRect(ctx, mx - tw / 2 - 6, my + rMag - fs - 4, tw + 12, fs + 6, 5);
+    ctx.fill();
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillText(tag, mx - tw / 2, my + rMag - 1);
+    ctx.restore();
+  }
+
   function draw() {
     if (!imgLoaded) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -183,6 +281,13 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
       ctx.fillStyle = "#FFFFFF";
       ctx.fillText(label, bx + padX, by + padY - 2);
     });
+
+    // Tampilkan Kaca Pembesar saat menggeser titik
+    if (draggingIdx !== -1 && points[draggingIdx]) {
+      const apx = (points[draggingIdx][0] / 100) * canvas.width;
+      const apy = (points[draggingIdx][1] / 100) * canvas.height;
+      drawMagnifier(apx, apy, draggingIdx);
+    }
   }
 
   canvas.addEventListener("pointerdown", (e) => {
@@ -257,9 +362,9 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
       }
 
       if (points.length === 4) {
-        hintText.innerHTML = "👆 Titik otomatis terpasang — geser <b>T1, T2, T3</b> ke minyak &amp; titik ungu <b>WB</b> ke latar putih";
+        hintText.innerHTML = "🔍 Geser <b>T1, T2, T3</b> ke minyak &amp; <b>WB</b> ke latar putih (Kaca Pembesar aktif saat digeser)";
       } else {
-        hintText.innerHTML = "👆 Titik <b>T1 (Atas)</b>, <b>T2 (Tengah)</b>, dan <b>T3 (Bawah)</b> ditempatkan otomatis — geser (drag &amp; drop) jika perlu";
+        hintText.innerHTML = "🔍 Titik otomatis terpasang — geser <b>T1–T3</b> jika perlu (Kaca Pembesar aktif saat digeser)";
       }
 
       if (args.image_b64 && args.image_b64 !== lastImgB64) {
@@ -288,12 +393,12 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
 
 @st.cache_resource
 def init_draggable_component():
-    comp_dir = os.path.join(tempfile.gettempdir(), "palmoil_draggable_points_v4")
+    comp_dir = os.path.join(tempfile.gettempdir(), "palmoil_draggable_points_v5")
     os.makedirs(comp_dir, exist_ok=True)
     html_path = os.path.join(comp_dir, "index.html")
     with open(html_path, "w", encoding="utf-8") as f:
         f.write(DRAGGABLE_HTML)
-    return components.declare_component("draggable_points_v4", path=comp_dir)
+    return components.declare_component("draggable_points_v5", path=comp_dir)
 
 draggable_points = init_draggable_component()
 
@@ -406,7 +511,7 @@ st.markdown("""
         border-radius: 14px;
         padding: 1.2rem;
         margin-top: 0.4rem;
-        margin-bottom: 1rem;
+        margin-bottom: 0.8rem;
         border-left: 6px solid;
     }
     .result-layak { background-color: #ECFDF5; border-color: #10B981; color: #065F46; }
@@ -414,6 +519,15 @@ st.markdown("""
     .result-tidak { background-color: #FEF2F2; border-color: #EF4444; color: #991B1B; }
     .result-status { font-size: 1.3rem; font-weight: 800; margin: 0.2rem 0 0.4rem 0; }
     .result-desc { font-size: 0.9rem; margin: 0; line-height: 1.45; }
+    .est-box {
+        background-color: #F1F5F9;
+        border: 1px solid #CBD5E1;
+        border-radius: 10px;
+        padding: 0.75rem 1rem;
+        margin-bottom: 1rem;
+        font-size: 0.9rem;
+        color: #1E293B;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -455,7 +569,7 @@ except Exception as e:
     st.stop()
 
 # ==========================================
-# 5. FUNGSI AUTO-DETEKSI TITIK, EKSTRAKSI RGB & PREDIKSI
+# 5. FUNGSI DETEKSI GELEMBUNG/REMAH, KALIBRASI, PREDIKSI & PDF
 # ==========================================
 def image_to_base64_preview(pil_img, max_width=640):
     w, h = pil_img.size
@@ -466,8 +580,22 @@ def image_to_base64_preview(pil_img, max_width=640):
     pil_img.save(buf, format="JPEG", quality=85)
     return base64.b64encode(buf.getvalue()).decode("utf-8")
 
+def check_patch_bubble_or_crumb(patch):
+    """Mendeteksi apakah area patch mengandung gelembung atau remah gorengan."""
+    patch_f = patch.astype(np.float32)
+    patch_std = float(np.mean(np.std(patch_f, axis=(0, 1))))
+    ptp_max = float(np.max(np.ptp(patch_f, axis=(0, 1))))
+    if patch_f.shape[0] > 1 and patch_f.shape[1] > 1:
+        edge_x = float(np.mean(np.abs(np.diff(patch_f, axis=1))))
+        edge_y = float(np.mean(np.abs(np.diff(patch_f, axis=0))))
+        edge_energy = edge_x + edge_y
+    else:
+        edge_energy = 0.0
+    is_clean = (patch_std < 14.0) and (ptp_max < 45.0) and (edge_energy < 12.0)
+    return is_clean, patch_std, edge_energy
+
 def auto_detect_oil_points(pil_img):
-    """Mendeteksi otomatis 3 titik (Atas, Tengah, Bawah) pada area cairan minyak yang paling rata & bebas silau."""
+    """Mendeteksi otomatis 3 titik (Atas, Tengah, Bawah) pada cairan minyak, menghindari gelembung, remah & silau."""
     small = pil_img.copy()
     small.thumbnail((160, 160))
     arr = np.array(small, dtype=np.float32)
@@ -475,7 +603,7 @@ def auto_detect_oil_points(pil_img):
     if h < 20 or w < 20:
         return [p[:] for p in DEFAULT_POINTS]
 
-    candidates = []
+    raw_candidates = []
     rad = max(2, min(h, w) // 40)
 
     for y_pct in range(18, 83, 4):
@@ -488,29 +616,38 @@ def auto_detect_oil_points(pil_img):
 
             mean_rgb = np.mean(patch, axis=(0, 1))
             r, g, b = float(mean_rgb[0]), float(mean_rgb[1]), float(mean_rgb[2])
-            patch_std = float(np.mean(np.std(patch, axis=(0, 1))))
             lum = 0.299 * r + 0.587 * g + 0.114 * b
 
-            # Kandidat area minyak: nuansa hangat (R > B), bukan silau putih terang, dan tekstur halus
+            is_clean, patch_std, edge_energy = check_patch_bubble_or_crumb(patch)
             is_warm_oil = (r > b + 10.0) and (r >= g - 5.0) and (25.0 < lum < 238.0) and (max(r, g, b) < 248.0)
-            if is_warm_oil and patch_std < 22.0:
-                candidates.append({
+
+            if is_warm_oil and is_clean:
+                raw_candidates.append({
                     "x": float(x_pct),
                     "y": float(y_pct),
                     "rgb": np.array([r, g, b]),
+                    "lum": lum,
                     "std": patch_std,
+                    "edge": edge_energy,
                 })
 
-    if len(candidates) < 3:
+    if len(raw_candidates) < 3:
         return [p[:] for p in DEFAULT_POINTS]
 
-    all_rgb = np.array([c["rgb"] for c in candidates])
-    med_rgb = np.median(all_rgb, axis=0)
+    # Saring remah gelap yang terlalu jauh di bawah luminansi median minyak
+    med_lum = float(np.median([c["lum"] for c in raw_candidates]))
+    candidates = [
+        c for c in raw_candidates
+        if (0.65 * med_lum <= c["lum"] <= 1.32 * med_lum)
+    ]
+    if len(candidates) < 3:
+        candidates = raw_candidates
 
+    med_rgb = np.median(np.array([c["rgb"] for c in candidates]), axis=0)
     for c in candidates:
         color_dist = float(np.linalg.norm(c["rgb"] - med_rgb))
         center_bias = 0.15 * abs(c["x"] - 50.0)
-        c["score"] = color_dist + (1.2 * c["std"]) + center_bias
+        c["score"] = color_dist + (1.2 * c["std"]) + (1.0 * c["edge"]) + center_bias
 
     zones = [
         [c for c in candidates if c["y"] <= 39.0],
@@ -543,7 +680,6 @@ def auto_detect_oil_points(pil_img):
     return [[round(c["x"], 1), round(c["y"], 1)] for c in chosen_sorted]
 
 def auto_detect_wb_point(pil_img):
-    """Mencari otomatis area latar putih netral di bagian tepi foto untuk referensi WB."""
     small = pil_img.copy()
     small.thumbnail((160, 160))
     arr = np.array(small, dtype=np.float32)
@@ -557,7 +693,6 @@ def auto_detect_wb_point(pil_img):
 
     for y_pct in range(8, 93, 6):
         for x_pct in range(8, 93, 6):
-            # Prioritaskan area tepi foto (latar belakang/kertas putih di luar tengah)
             if 25 <= x_pct <= 75 and 22 <= y_pct <= 78:
                 continue
             cx = int((x_pct / 100.0) * (w - 1))
@@ -580,7 +715,8 @@ def auto_detect_wb_point(pil_img):
 
     return best_pt if best_pt is not None else DEFAULT_WB_POINT[:]
 
-def get_rgb_at_point_float(img_array, x_pct, y_pct, radius=4):
+def extract_point_data(img_array, x_pct, y_pct, radius=5):
+    """Mengambil RGB float dan mengecek apakah titik mengenai gelembung/remah."""
     h, w, _ = img_array.shape
     cx = int((x_pct / 100.0) * (w - 1))
     cy = int((y_pct / 100.0) * (h - 1))
@@ -588,15 +724,26 @@ def get_rgb_at_point_float(img_array, x_pct, y_pct, radius=4):
     y1, y2 = max(0, cy - radius), min(h, cy + radius + 1)
     patch = img_array[y1:y2, x1:x2]
     r, g, b = np.mean(patch, axis=(0, 1))
-    return float(r), float(g), float(b)
+    is_clean, _, _ = check_patch_bubble_or_crumb(patch)
+    return (float(r), float(g), float(b)), is_clean
 
 def apply_white_balance(rgb_tuple, wb_rgb):
     r, g, b = rgb_tuple
     rw, gw, bw = wb_rgb
-    r_cal = min(255.0, max(0.0, r * (255.0 / max(rw, 1.0))))
-    g_cal = min(255.0, max(0.0, g * (255.0 / max(gw, 1.0))))
-    b_cal = min(255.0, max(0.0, b * (255.0 / max(bw, 1.0))))
-    return r_cal, g_cal, b_cal
+    return (
+        min(255.0, max(0.0, r * (255.0 / max(rw, 1.0)))),
+        min(255.0, max(0.0, g * (255.0 / max(gw, 1.0)))),
+        min(255.0, max(0.0, b * (255.0 / max(bw, 1.0)))),
+    )
+
+def apply_preset_calibration(rgb_tuple, multipliers):
+    r, g, b = rgb_tuple
+    mr, mg, mb = multipliers
+    return (
+        min(255.0, max(0.0, r * mr)),
+        min(255.0, max(0.0, g * mg)),
+        min(255.0, max(0.0, b * mb)),
+    )
 
 def predict_weighted_naive_bayes(pipe_model, input_df):
     scaler = pipe_model.named_steps["scaler"]
@@ -615,6 +762,116 @@ def predict_weighted_naive_bayes(pipe_model, input_df):
     pred_class = nb.classes_[int(np.argmax(probs))]
     return pred_class, probs, nb.classes_
 
+def estimate_remaining_uses(prediksi, pemanasan_ke):
+    if prediksi == "Tidak Layak":
+        return "0 kali lagi (Sudah tidak layak pakai, wajib segera diganti dengan minyak baru)."
+    if pemanasan_ke > 5:
+        if prediksi == "Layak":
+            return "0 kali lagi (Batas ideal pemakaian 5x sudah terlewati, disarankan segera diganti)."
+        sisa_kritis = max(0, 10 - int(pemanasan_ke))
+        if sisa_kritis > 0:
+            return f"Maksimal ± {sisa_kritis} kali lagi dengan pengawasan ketat (sebaiknya segera diganti)."
+        return "0 kali lagi (Sudah mendekati fase minyak jelantah, segera ganti)."
+    if prediksi == "Kurang Layak":
+        return "± 1–2 kali lagi (Mutu warna mulai menurun, pantau sebelum menggoreng berikutnya)."
+    sisa_aman = max(1, 5 - int(pemanasan_ke))
+    return f"± {sisa_aman} kali lagi dalam batas pemakaian sehat (target maksimal 5x pakai)."
+
+def create_annotated_image_bytes(pil_img, pts):
+    """Membuat gambar bertanda T1, T2, T3 untuk disematkan ke laporan PDF."""
+    img_copy = pil_img.copy()
+    img_copy.thumbnail((700, 700))
+    draw = ImageDraw.Draw(img_copy)
+    w, h = img_copy.size
+    r_m = max(8, int(min(w, h) * 0.03))
+    colors = ["#EF4444", "#10B981", "#3B82F6"]
+    for idx, pt in enumerate(pts[:3]):
+        cx = int((pt[0] / 100.0) * (w - 1))
+        cy = int((pt[1] / 100.0) * (h - 1))
+        draw.ellipse((cx - r_m - 2, cy - r_m - 2, cx + r_m + 2, cy + r_m + 2), outline="#FFFFFF", width=3)
+        draw.ellipse((cx - r_m, cy - r_m, cx + r_m, cy + r_m), outline=colors[idx], width=3)
+        draw.text((cx + r_m + 4, cy - r_m), f"T{idx+1}", fill="#FFFFFF")
+    buf = io.BytesIO()
+    img_copy.save(buf, format="JPEG", quality=85)
+    buf.seek(0)
+    return buf
+
+def build_pdf_report(
+    pil_img, pts, pemanasan_ke, kalibrasi_label,
+    p1, p2, p3, r_avg, g_avg, b_avg,
+    prediksi, pesan, estimasi_sisa, prob_pairs
+):
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_auto_page_break(auto=True, margin=15)
+
+    # Judul
+    pdf.set_fill_color(217, 119, 6)
+    pdf.rect(0, 0, 210, 28, "F")
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 16)
+    pdf.set_xy(12, 7)
+    pdf.cell(0, 8, "PalmOil AI - Laporan Kualitas Minyak Goreng", ln=True)
+    pdf.set_font("Helvetica", "", 10)
+    pdf.set_x(12)
+    pdf.cell(0, 6, f"Tanggal Cetak: {datetime.now().strftime('%d-%m-%Y %H:%M:%S')}", ln=True)
+
+    pdf.set_text_color(15, 23, 42)
+    pdf.ln(10)
+
+    # Gambar Sampel
+    img_buf = create_annotated_image_bytes(pil_img, pts)
+    y_img_start = pdf.get_y()
+    pdf.image(img_buf, x=14, y=y_img_start, w=72)
+
+    # Ringkasan Kanan Gambar
+    pdf.set_xy(94, y_img_start)
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(0, 7, "Ringkasan Pengukuran", ln=True)
+    pdf.set_font("Helvetica", "", 10)
+
+    rows_info = [
+        f"Frekuensi Pemakaian : {pemanasan_ke} kali",
+        f"Kalibrasi Warna     : {kalibrasi_label}",
+        f"Titik 1 (Atas)      : R={p1[0]:.1f}, G={p1[1]:.1f}, B={p1[2]:.1f}",
+        f"Titik 2 (Tengah)    : R={p2[0]:.1f}, G={p2[1]:.1f}, B={p2[2]:.1f}",
+        f"Titik 3 (Bawah)     : R={p3[0]:.1f}, G={p3[1]:.1f}, B={p3[2]:.1f}",
+        f"Rata-rata RGB       : R={r_avg:.2f}, G={g_avg:.2f}, B={b_avg:.2f}",
+    ]
+    for line in rows_info:
+        pdf.set_x(94)
+        pdf.cell(0, 6.5, line, ln=True)
+
+    pdf.set_y(max(pdf.get_y() + 8, y_img_start + 68))
+
+    # Kotak Hasil Prediksi
+    if prediksi == "Layak" and pemanasan_ke <= 5:
+        pdf.set_fill_color(236, 253, 245)
+        pdf.set_draw_color(16, 185, 129)
+    elif prediksi == "Tidak Layak":
+        pdf.set_fill_color(254, 242, 242)
+        pdf.set_draw_color(239, 68, 68)
+    else:
+        pdf.set_fill_color(255, 251, 235)
+        pdf.set_draw_color(245, 158, 11)
+
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(0, 9, f"  Hasil Klasifikasi Naive Bayes: {prediksi.upper()}", border=1, ln=True, fill=True)
+    pdf.set_font("Helvetica", "", 10)
+    pdf.multi_cell(0, 6.5, f"Keterangan: {pesan}")
+    pdf.multi_cell(0, 6.5, f"Estimasi Sisa Pemakaian: {estimasi_sisa}")
+    pdf.ln(4)
+
+    # Tabel Probabilitas
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.cell(0, 7, "Tingkat Keyakinan Model:", ln=True)
+    pdf.set_font("Helvetica", "", 10)
+    for kls, prb in prob_pairs:
+        pdf.cell(60, 7, f"  {kls}", border=1)
+        pdf.cell(40, 7, f"  {prb * 100:.2f}%", border=1, ln=True)
+
+    return bytes(pdf.output())
+
 # ==========================================
 # 6. SESSION STATE
 # ==========================================
@@ -626,6 +883,8 @@ if "reset_seq" not in st.session_state:
     st.session_state["reset_seq"] = 0
 if "last_file_id" not in st.session_state:
     st.session_state["last_file_id"] = None
+if "saved_test_data" not in st.session_state:
+    st.session_state["saved_test_data"] = []
 
 # ==========================================
 # 7. ANTARMUKA PENGGUNA (UI)
@@ -633,7 +892,7 @@ if "last_file_id" not in st.session_state:
 st.markdown("""
 <div class="hero-banner">
     <h1>🫒 PalmOil AI — Deteksi Kualitas Minyak Goreng</h1>
-    <p>Analisis kelayakan minyak goreng sawit berbasis 3 titik sampel warna RGB (penempatan otomatis &amp; drag-drop), kalibrasi EXIF/WB, &amp; Naive Bayes.</p>
+    <p>Analisis kelayakan minyak goreng sawit berbasis 3 titik sampel warna RGB, deteksi gelembung/remah otomatis, &amp; Naive Bayes.</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -666,6 +925,7 @@ with tab_cek:
 
         uploaded_file = None
         use_wb = False
+        selected_preset = list(LIGHTING_PRESETS.keys())[0]
 
         if pemanasan_ke is None:
             st.markdown("""
@@ -717,7 +977,14 @@ with tab_cek:
                 use_wb = st.checkbox(
                     "🎯 Aktifkan Kalibrasi Latar Putih (White Balance Reference)",
                     value=False,
-                    help="Menambahkan titik ungu (WB) yang otomatis diletakkan pada latar putih sebagai referensi penetralan warna lampu."
+                    help="Menambahkan titik ungu (WB) pada latar putih untuk menetralkan warna lampu."
+                )
+
+                selected_preset = st.selectbox(
+                    "🎛️ Preset Kalibrasi Cepat Kondisi Ruangan:",
+                    list(LIGHTING_PRESETS.keys()),
+                    disabled=use_wb,
+                    help="Otomatis menyesuaikan warna jika tidak memakai titik WB manual."
                 )
 
                 init_pts = st.session_state["points"] + ([st.session_state["wb_point"]] if use_wb else [])
@@ -752,22 +1019,35 @@ with tab_cek:
             img_array = np.array(image)
             pts = st.session_state["points"]
 
-            raw_1 = get_rgb_at_point_float(img_array, pts[0][0], pts[0][1])
-            raw_2 = get_rgb_at_point_float(img_array, pts[1][0], pts[1][1])
-            raw_3 = get_rgb_at_point_float(img_array, pts[2][0], pts[2][1])
+            raw_1, clean_1 = extract_point_data(img_array, pts[0][0], pts[0][1])
+            raw_2, clean_2 = extract_point_data(img_array, pts[1][0], pts[1][1])
+            raw_3, clean_3 = extract_point_data(img_array, pts[2][0], pts[2][1])
 
+            # Status Deteksi Gelembung / Remah pada titik yang dipilih
+            dirty_pts = [name for name, ok in [("T1", clean_1), ("T2", clean_2), ("T3", clean_3)] if not ok]
+            if dirty_pts:
+                st.warning(
+                    f"🫧 Terdeteksi kemungkinan gelembung atau remah makanan pada titik **{', '.join(dirty_pts)}**. "
+                    f"Geser titik tersebut ke area cairan yang lebih polos jika diperlukan."
+                )
+            else:
+                st.caption("✅ Deteksi Permukaan: Ketiga titik bebas dari gelembung & remah makanan.")
+
+            # Kalibrasi Warna (WB Reference atau Preset Ruangan)
             if use_wb:
                 wb_pt = st.session_state["wb_point"]
-                wb_rgb = get_rgb_at_point_float(img_array, wb_pt[0], wb_pt[1], radius=5)
+                wb_rgb, _ = extract_point_data(img_array, wb_pt[0], wb_pt[1], radius=5)
                 p1 = apply_white_balance(raw_1, wb_rgb)
                 p2 = apply_white_balance(raw_2, wb_rgb)
                 p3 = apply_white_balance(raw_3, wb_rgb)
-                st.caption(
-                    f"🎯 Kalibrasi WB aktif — Referensi Putih terdeteksi: "
-                    f"R={wb_rgb[0]:.1f}, G={wb_rgb[1]:.1f}, B={wb_rgb[2]:.1f}"
-                )
+                kalibrasi_label = f"WB Latar Putih ({wb_rgb[0]:.0f}, {wb_rgb[1]:.0f}, {wb_rgb[2]:.0f})"
+                st.caption(f"🎯 Kalibrasi WB aktif — Referensi Putih: R={wb_rgb[0]:.1f}, G={wb_rgb[1]:.1f}, B={wb_rgb[2]:.1f}")
             else:
-                p1, p2, p3 = raw_1, raw_2, raw_3
+                mult = LIGHTING_PRESETS[selected_preset]
+                p1 = apply_preset_calibration(raw_1, mult)
+                p2 = apply_preset_calibration(raw_2, mult)
+                p3 = apply_preset_calibration(raw_3, mult)
+                kalibrasi_label = selected_preset.split(" ", 1)[1]
 
             r_avg = float(np.mean([p1[0], p2[0], p3[0]]))
             g_avg = float(np.mean([p1[1], p2[1], p3[1]]))
@@ -810,18 +1090,6 @@ with tab_cek:
             g_clip = float(np.clip(g_avg, df_train["G"].min(), df_train["G"].max()))
             b_clip = float(np.clip(b_avg, df_train["B"].min(), df_train["B"].max()))
 
-            if (
-                round(p_clip, 2) != round(float(pemanasan_ke), 2)
-                or round(r_clip, 2) != round(r_avg, 2)
-                or round(g_clip, 2) != round(g_avg, 2)
-                or round(b_clip, 2) != round(b_avg, 2)
-            ):
-                st.caption(
-                    f"ℹ️ Penyesuaian rentang dataset diterapkan (desimal): "
-                    f"({pemanasan_ke}, {r_avg:.2f}, {g_avg:.2f}, {b_avg:.2f}) → "
-                    f"({p_clip:.0f}, {r_clip:.2f}, {g_clip:.2f}, {b_clip:.2f})"
-                )
-
             input_df = pd.DataFrame([{
                 "Pemanasan_Ke": p_clip,
                 "R": r_clip,
@@ -853,24 +1121,97 @@ with tab_cek:
                     "Minyak sudah tidak layak pakai (jelantah) dan berisiko bagi kesehatan. Harap segera diganti!"
                 )
 
+            estimasi_sisa = estimate_remaining_uses(prediksi, pemanasan_ke)
+
             st.markdown(f"""
             <div class="result-card {css_cls}">
                 <div style="font-size:0.78rem; font-weight:700; opacity:0.8;">PREDIKSI NAIVE BAYES ({model_source.upper()})</div>
                 <div class="result-status">{icon} Kualitas: {prediksi}</div>
                 <p class="result-desc">{pesan}</p>
             </div>
+            <div class="est-box">
+                <b>⏳ Estimasi Sisa Pemakaian:</b> {estimasi_sisa}
+            </div>
             """, unsafe_allow_html=True)
 
             st.markdown("**Tingkat Keyakinan Model:**")
             urutan = np.argsort(probabilitas)[::-1]
+            prob_pairs = []
             for idx in urutan:
                 nama_kls = kelas_model[idx]
                 nilai_prob = float(probabilitas[idx])
+                prob_pairs.append((nama_kls, nilai_prob))
                 c_p1, c_p2 = st.columns([3, 1])
                 with c_p1:
                     st.progress(nilai_prob, text=f"{nama_kls}")
                 with c_p2:
                     st.markdown(f"**{nilai_prob*100:.2f}%**")
+
+            st.markdown("---")
+
+            # --- EXPORT LAPORAN PDF ---
+            if HAS_FPDF:
+                pdf_bytes = build_pdf_report(
+                    image, pts, pemanasan_ke, kalibrasi_label,
+                    p1, p2, p3, r_avg, g_avg, b_avg,
+                    prediksi, pesan, estimasi_sisa, prob_pairs
+                )
+                st.download_button(
+                    label="📄 Export Laporan Hasil ke PDF",
+                    data=pdf_bytes,
+                    file_name=f"Laporan_Minyak_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf",
+                    mime="application/pdf",
+                    use_container_width=True
+                )
+            else:
+                st.info("Tambahkan 'fpdf2' di requirements.txt untuk mengaktifkan tombol Export ke PDF.")
+
+            # --- LAPORKAN / SIMPAN DATA UJI ---
+            with st.expander("💾 Laporkan / Simpan Data Uji (Untuk Dataset Kaggle)"):
+                st.caption("Simpan hasil pembacaan RGB ini beserta kondisi sebenarnya untuk memperkaya dataset training Kaggle.")
+                c_u1, c_u2 = st.columns(2)
+                with c_u1:
+                    id_uji = st.text_input("ID Sampel Uji", value=f"UJI_{len(st.session_state['saved_test_data']) + 1:02d}")
+                with c_u2:
+                    opsi_kualitas = ["Layak", "Kurang Layak", "Tidak Layak"]
+                    idx_def = opsi_kualitas.index(prediksi) if prediksi in opsi_kualitas else 0
+                    label_asli = st.selectbox("Kondisi Sebenarnya (Label):", opsi_kualitas, index=idx_def)
+
+                if st.button("➕ Simpan Data Uji ke Daftar", use_container_width=True):
+                    st.session_state["saved_test_data"].append({
+                        "ID_Sampel": id_uji.strip() or "UJI",
+                        "Pemanasan_Ke": int(pemanasan_ke),
+                        "R": round(r_avg, 2),
+                        "G": round(g_avg, 2),
+                        "B": round(b_avg, 2),
+                        "Kualitas": label_asli,
+                        "Prediksi_AI": prediksi,
+                        "Kalibrasi": kalibrasi_label,
+                        "Waktu": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    })
+                    st.success(f"Data uji '{id_uji}' berhasil disimpan!")
+
+                if st.session_state["saved_test_data"]:
+                    df_saved = pd.DataFrame(st.session_state["saved_test_data"])
+                    st.dataframe(df_saved, hide_index=True, use_container_width=True)
+
+                    # Format CSV yang langsung kompatibel untuk digabung ke dataset Kaggle
+                    df_kaggle_ready = df_saved[["ID_Sampel", "Pemanasan_Ke", "R", "G", "B", "Kualitas"]]
+                    csv_bytes = df_kaggle_ready.to_csv(index=False).encode("utf-8")
+
+                    c_dl1, c_dl2 = st.columns(2)
+                    with c_dl1:
+                        st.download_button(
+                            label="⬇️ Download CSV Data Uji",
+                            data=csv_bytes,
+                            file_name="data_uji_minyak_baru.csv",
+                            mime="text/csv",
+                            use_container_width=True
+                        )
+                    with c_dl2:
+                        if st.button("🗑️ Kosongkan Daftar", use_container_width=True):
+                            st.session_state["saved_test_data"] = []
+                            st.rerun()
 
         else:
             st.markdown("""
@@ -880,7 +1221,7 @@ with tab_cek:
                 <div style="color: #64748B; font-size: 0.9rem; margin-top: 0.3rem;">
                     1. Isi berapa kali minyak sudah digunakan.<br/>
                     2. Ambil atau unggah foto minyak goreng.<br/>
-                    3. Titik T1, T2, dan T3 akan otomatis diarahkan ke minyak (bisa digeser ulang).
+                    3. Titik T1, T2, dan T3 akan otomatis diarahkan ke minyak (dilengkapi kaca pembesar saat digeser).
                 </div>
             </div>
             """, unsafe_allow_html=True)
@@ -938,18 +1279,18 @@ with tab_panduan:
     with p2:
         st.markdown("""
         <div class="ui-card">
-            <h4>2. Wadah Netral &amp; Kalibrasi WB</h4>
+            <h4>2. Kalibrasi WB &amp; Preset Cahaya</h4>
             <p style="font-size:0.88rem; color:#475569;">
-                Tuangkan minyak ke wadah bening di atas kertas HVS/piring putih. Jika pencahayaan ruangan agak kekuningan/kebiruan, aktifkan <b>Kalibrasi Latar Putih (WB)</b>.
+                Gunakan wadah bening di atas kertas putih. Pilih <b>Preset Kalibrasi Cepat</b> sesuai lampu ruangan, atau aktifkan <b>Kalibrasi WB</b> dan arahkan titik ungu ke kertas putih.
             </p>
         </div>
         """, unsafe_allow_html=True)
     with p3:
         st.markdown("""
         <div class="ui-card">
-            <h4>3. Penyesuaian Titik T1–T3</h4>
+            <h4>3. Titik Otomatis &amp; Kaca Pembesar</h4>
             <p style="font-size:0.88rem; color:#475569;">
-                Aplikasi otomatis menempatkan titik <b>T1, T2, dan T3</b> pada area cairan minyak. Anda tetap bisa menggesernya manual jika posisi belum pas.
+                Aplikasi otomatis menghindari gelembung &amp; remah gorengan. Jika ingin menggeser <b>T1–T3</b>, kaca pembesar <b>2.5x</b> akan membantu membidik tepat di cairan minyak.
             </p>
         </div>
         """, unsafe_allow_html=True)
