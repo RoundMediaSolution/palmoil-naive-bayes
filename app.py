@@ -29,7 +29,7 @@ DEFAULT_POINTS = [[50.0, 25.0], [50.0, 50.0], [50.0, 75.0]]  # T1 Atas, T2 Tenga
 DEFAULT_WB_POINT = [15.0, 15.0]  # Titik Referensi Latar Putih (WB)
 
 # ==========================================
-# 2. KOMPONEN DRAG & DROP (MENDUKUNG 3 TITIK + 1 TITIK WB OPSIONAL)
+# 2. KOMPONEN DRAG & DROP (STABIL / ANTI-LOMPAT)
 # ==========================================
 DRAGGABLE_HTML = r"""<!DOCTYPE html>
 <html lang="id">
@@ -56,6 +56,8 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
     width: 100%;
     height: auto;
     touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
     cursor: grab;
   }
   canvas.dragging {
@@ -88,8 +90,10 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
   let img = new Image();
   let imgLoaded = false;
   let lastImgB64 = "";
+  let lastInitToken = "";
   let points = [[50, 25], [50, 50], [50, 75]];
   let draggingIdx = -1;
+  let activePointerId = null;
 
   const COLORS = ["#EF4444", "#10B981", "#3B82F6", "#A855F7"]; // T1 Merah, T2 Hijau, T3 Biru, WB Ungu
   const LABELS = ["T1", "T2", "T3", "WB"];
@@ -182,19 +186,11 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
     });
   }
 
-  function getClientCoords(e) {
-    if (e.touches && e.touches.length > 0) {
-      return { x: e.touches[0].clientX, y: e.touches[0].clientY };
-    }
-    return { x: e.clientX, y: e.clientY };
-  }
-
-  function startDrag(e) {
-    if (!imgLoaded) return;
+  canvas.addEventListener("pointerdown", (e) => {
+    if (!imgLoaded || activePointerId !== null) return;
     const rect = canvas.getBoundingClientRect();
-    const { x, y } = getClientCoords(e);
-    const clickX = x - rect.left;
-    const clickY = y - rect.top;
+    const clickX = e.clientX - rect.left;
+    const clickY = e.clientY - rect.top;
 
     let closest = -1;
     let minDist = 36;
@@ -210,52 +206,58 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
 
     if (closest !== -1) {
       draggingIdx = closest;
+      activePointerId = e.pointerId;
+      canvas.setPointerCapture(e.pointerId);
       canvas.classList.add("dragging");
       e.preventDefault();
       draw();
     }
-  }
+  });
 
-  function moveDrag(e) {
-    if (draggingIdx === -1) return;
+  canvas.addEventListener("pointermove", (e) => {
+    if (draggingIdx === -1 || e.pointerId !== activePointerId) return;
     e.preventDefault();
     const rect = canvas.getBoundingClientRect();
-    const { x, y } = getClientCoords(e);
 
-    let xPct = ((x - rect.left) / rect.width) * 100;
-    let yPct = ((y - rect.top) / rect.height) * 100;
+    let xPct = ((e.clientX - rect.left) / rect.width) * 100;
+    let yPct = ((e.clientY - rect.top) / rect.height) * 100;
 
     xPct = Math.max(2, Math.min(98, xPct));
     yPct = Math.max(2, Math.min(98, yPct));
 
     points[draggingIdx] = [Math.round(xPct * 10) / 10, Math.round(yPct * 10) / 10];
     draw();
-  }
+  });
 
-  function endDrag() {
-    if (draggingIdx === -1) return;
+  function finishPointerDrag(e) {
+    if (draggingIdx === -1 || e.pointerId !== activePointerId) return;
+    try {
+      canvas.releasePointerCapture(e.pointerId);
+    } catch (_) {}
     draggingIdx = -1;
+    activePointerId = null;
     canvas.classList.remove("dragging");
     draw();
-    sendMessage("streamlit:setComponentValue", { value: points, dataType: "json" });
+    const snapshot = points.map((p) => [p[0], p[1]]);
+    sendMessage("streamlit:setComponentValue", { value: snapshot, dataType: "json" });
   }
 
-  canvas.addEventListener("mousedown", startDrag);
-  window.addEventListener("mousemove", moveDrag);
-  window.addEventListener("mouseup", endDrag);
-
-  canvas.addEventListener("touchstart", startDrag, { passive: false });
-  window.addEventListener("touchmove", moveDrag, { passive: false });
-  window.addEventListener("touchend", endDrag);
-  window.addEventListener("touchcancel", endDrag);
+  canvas.addEventListener("pointerup", finishPointerDrag);
+  canvas.addEventListener("pointercancel", finishPointerDrag);
   window.addEventListener("resize", updateFrameHeight);
 
   window.addEventListener("message", (event) => {
     if (event.data && event.data.type === "streamlit:render") {
       const args = event.data.args || {};
-      if (args.points && draggingIdx === -1) {
-        points = args.points.map((p) => [p[0], p[1]]);
+
+      // Hanya inisialisasi ulang posisi titik jika init_token berubah (foto baru / reset / toggle WB)
+      if (args.init_token && args.init_token !== lastInitToken) {
+        lastInitToken = args.init_token;
+        if (args.init_points) {
+          points = args.init_points.map((p) => [p[0], p[1]]);
+        }
       }
+
       if (points.length === 4) {
         hintText.innerHTML = "👆 Geser <b>T1, T2, T3</b> ke minyak &amp; titik ungu <b>WB</b> ke latar putih/kertas HVS";
       } else {
@@ -288,12 +290,12 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
 
 @st.cache_resource
 def init_draggable_component():
-    comp_dir = os.path.join(tempfile.gettempdir(), "palmoil_draggable_points_v2")
+    comp_dir = os.path.join(tempfile.gettempdir(), "palmoil_draggable_points_v3")
     os.makedirs(comp_dir, exist_ok=True)
     html_path = os.path.join(comp_dir, "index.html")
     with open(html_path, "w", encoding="utf-8") as f:
         f.write(DRAGGABLE_HTML)
-    return components.declare_component("draggable_points_v2", path=comp_dir)
+    return components.declare_component("draggable_points_v3", path=comp_dir)
 
 draggable_points = init_draggable_component()
 
@@ -455,7 +457,7 @@ except Exception as e:
     st.stop()
 
 # ==========================================
-# 5. FUNGSI EKSTRAKSI RGB DESIMAL & VALIDASI CAHAYA
+# 5. FUNGSI EKSTRAKSI RGB, VALIDASI & PREDIKSI BERBOBOT
 # ==========================================
 def image_to_base64_preview(pil_img, max_width=640):
     w, h = pil_img.size
@@ -467,7 +469,6 @@ def image_to_base64_preview(pil_img, max_width=640):
     return base64.b64encode(buf.getvalue()).decode("utf-8")
 
 def get_rgb_at_point_float(img_array, x_pct, y_pct, radius=4):
-    """Mengambil nilai rata-rata RGB di sekitar titik dengan presisi float (desimal)."""
     h, w, _ = img_array.shape
     cx = int((x_pct / 100.0) * (w - 1))
     cy = int((y_pct / 100.0) * (h - 1))
@@ -478,7 +479,6 @@ def get_rgb_at_point_float(img_array, x_pct, y_pct, radius=4):
     return float(r), float(g), float(b)
 
 def apply_white_balance(rgb_tuple, wb_rgb):
-    """Kalibrasi Von Kries terhadap referensi latar putih (255, 255, 255)."""
     r, g, b = rgb_tuple
     rw, gw, bw = wb_rgb
     r_cal = min(255.0, max(0.0, r * (255.0 / max(rw, 1.0))))
@@ -487,7 +487,6 @@ def apply_white_balance(rgb_tuple, wb_rgb):
     return r_cal, g_cal, b_cal
 
 def check_lighting_uniformity(pts_rgb):
-    """Validasi kerataan pencahayaan antar 3 titik berdasarkan luminansi dan rentang kanal."""
     luminances = [0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2] for p in pts_rgb]
     delta_l = float(max(luminances) - min(luminances))
     spread_r = max(p[0] for p in pts_rgb) - min(p[0] for p in pts_rgb)
@@ -496,6 +495,24 @@ def check_lighting_uniformity(pts_rgb):
     max_spread = float(max(spread_r, spread_g, spread_b))
     is_uniform = (delta_l <= 25.0) and (max_spread <= 35.0)
     return is_uniform, delta_l, max_spread
+
+def predict_weighted_naive_bayes(pipe_model, input_df):
+    """Feature-Weighted Gaussian Naive Bayes: 60% pemakaian (2.4) & 40% warna RGB (1.6 / 3 per kanal)."""
+    scaler = pipe_model.named_steps["scaler"]
+    nb = pipe_model.named_steps["nb"]
+
+    X_scaled = scaler.transform(input_df)
+    ll_per_feature = -0.5 * (
+        np.log(2.0 * np.pi * nb.var_) + ((X_scaled - nb.theta_) ** 2) / nb.var_
+    )
+
+    weights = np.array([2.4, 1.6 / 3.0, 1.6 / 3.0, 1.6 / 3.0])
+    weighted_jll = np.log(nb.class_prior_) + np.sum(ll_per_feature * weights, axis=1)
+
+    exp_jll = np.exp(weighted_jll - np.max(weighted_jll))
+    probs = exp_jll / np.sum(exp_jll)
+    pred_class = nb.classes_[int(np.argmax(probs))]
+    return pred_class, probs, nb.classes_
 
 # ==========================================
 # 6. SESSION STATE
@@ -598,18 +615,19 @@ with tab_cek:
                     help="Menambahkan titik ungu (WB) untuk ditempatkan pada kertas/piring putih sebagai referensi penetralan warna lampu."
                 )
 
-                # Load gambar dengan koreksi rotasi EXIF kamera HP
                 raw_pil = Image.open(uploaded_file)
                 image = ImageOps.exif_transpose(raw_pil).convert("RGB")
                 img_b64 = image_to_base64_preview(image)
 
-                pts_to_send = st.session_state["points"] + ([st.session_state["wb_point"]] if use_wb else [])
+                init_pts = st.session_state["points"] + ([st.session_state["wb_point"]] if use_wb else [])
+                init_token = f"{file_id}_{st.session_state['reset_seq']}_{int(use_wb)}"
                 expected_len = 4 if use_wb else 3
 
                 returned_pts = draggable_points(
                     image_b64=img_b64,
-                    points=pts_to_send,
-                    default=pts_to_send,
+                    init_points=init_pts,
+                    init_token=init_token,
+                    default=init_pts,
                     key=f"dp_{file_id}_{st.session_state['reset_seq']}_{int(use_wb)}"
                 )
 
@@ -633,12 +651,10 @@ with tab_cek:
             img_array = np.array(image)
             pts = st.session_state["points"]
 
-            # Ekstraksi float mentah dari 3 titik
             raw_1 = get_rgb_at_point_float(img_array, pts[0][0], pts[0][1])
             raw_2 = get_rgb_at_point_float(img_array, pts[1][0], pts[1][1])
             raw_3 = get_rgb_at_point_float(img_array, pts[2][0], pts[2][1])
 
-            # Validasi kerataan pencahayaan pada 3 titik mentah
             is_uniform, delta_l, max_spread = check_lighting_uniformity([raw_1, raw_2, raw_3])
             if is_uniform:
                 st.success(f"💡 Pencahayaan antar 3 titik merata (selisih kecerahan: {delta_l:.1f}).")
@@ -649,7 +665,6 @@ with tab_cek:
                     f"Geser titik T1–T3 agar terhindar dari silau lampu atau bayangan."
                 )
 
-            # Opsional: Kalibrasi White Balance dari titik WB
             if use_wb:
                 wb_pt = st.session_state["wb_point"]
                 wb_rgb = get_rgb_at_point_float(img_array, wb_pt[0], wb_pt[1], radius=5)
@@ -668,7 +683,6 @@ with tab_cek:
             else:
                 p1, p2, p3 = raw_1, raw_2, raw_3
 
-            # Rata-rata RGB dengan presisi desimal (float)
             r_avg = float(np.mean([p1[0], p2[0], p3[0]]))
             g_avg = float(np.mean([p1[1], p2[1], p3[1]]))
             b_avg = float(np.mean([p1[2], p2[2], p3[2]]))
@@ -705,7 +719,6 @@ with tab_cek:
             </div>
             """, unsafe_allow_html=True)
 
-            # Clipping dengan presisi desimal (float) ke rentang dataset training
             p_clip = float(np.clip(pemanasan_ke, df_train["Pemanasan_Ke"].min(), df_train["Pemanasan_Ke"].max()))
             r_clip = float(np.clip(r_avg, df_train["R"].min(), df_train["R"].max()))
             g_clip = float(np.clip(g_avg, df_train["G"].min(), df_train["G"].max()))
@@ -730,9 +743,7 @@ with tab_cek:
                 "B": b_clip
             }])
 
-            prediksi = model.predict(input_df)[0]
-            probabilitas = model.predict_proba(input_df)[0]
-            kelas_model = model.classes_
+            prediksi, probabilitas, kelas_model = predict_weighted_naive_bayes(model, input_df)
 
             if prediksi == "Layak":
                 if pemanasan_ke > 5:
