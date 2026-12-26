@@ -33,7 +33,7 @@ st.set_page_config(
 STANDAR_CSV_FILENAME = "Simulasi Dataset Naive Bayes - Minyak Goreng Sawit RGB - Dataset_Training.csv"
 STANDAR_MODEL_FILENAME = "model_nb_minyak.joblib"
 
-WAJAN_CSV_FILENAME = "Dataset_Wajan.csv"          # <-- Sesuaikan jika nama CSV wajan Anda berbeda
+WAJAN_CSV_FILENAME = "Dataset_Wajan.csv"
 WAJAN_MODEL_FILENAME = "model_nb_wajan.joblib"
 
 DEFAULT_POINTS = [[50.0, 25.0], [50.0, 50.0], [50.0, 75.0]]
@@ -44,6 +44,7 @@ LIGHTING_PRESETS = {
     "💡 Lampu Putih LED (Kurangi Bias Biru)": (1.03, 1.00, 0.86),
     "🕯️ Lampu Kuning / Hangat": (0.92, 0.98, 1.15),
     "🌙 Ruangan Agak Redup": (1.12, 1.12, 1.10),
+    "🍳 Wajan Gelap / Teflon Hitam": (1.22, 1.20, 1.12),
 }
 
 # ==========================================
@@ -390,12 +391,12 @@ DRAGGABLE_HTML = r"""<!DOCTYPE html>
 
 @st.cache_resource
 def init_draggable_component():
-    comp_dir = os.path.join(tempfile.gettempdir(), "palmoil_draggable_points_v7")
+    comp_dir = os.path.join(tempfile.gettempdir(), "palmoil_draggable_points_v9")
     os.makedirs(comp_dir, exist_ok=True)
     html_path = os.path.join(comp_dir, "index.html")
     with open(html_path, "w", encoding="utf-8") as f:
         f.write(DRAGGABLE_HTML)
-    return components.declare_component("draggable_points_v7", path=comp_dir)
+    return components.declare_component("draggable_points_v9", path=comp_dir)
 
 draggable_points = init_draggable_component()
 
@@ -479,7 +480,7 @@ st.markdown("""
         grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
         gap: 10px;
         margin-top: 0.5rem;
-        margin-bottom: 1rem;
+        margin-bottom: 0.9rem;
     }
     .swatch-item {
         background: #F8FAFC;
@@ -513,6 +514,37 @@ st.markdown("""
         color: #64748B;
         font-family: monospace;
     }
+    .lab-card {
+        background: #F8FAFC;
+        border: 1px solid #CBD5E1;
+        border-radius: 12px;
+        padding: 0.9rem 1rem;
+        margin-bottom: 0.9rem;
+    }
+    .lab-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+        gap: 8px;
+        margin-top: 0.5rem;
+    }
+    .lab-metric {
+        background: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-radius: 9px;
+        padding: 0.55rem 0.6rem;
+        text-align: center;
+    }
+    .lab-label {
+        font-size: 0.72rem;
+        color: #64748B;
+        font-weight: 600;
+    }
+    .lab-val {
+        font-size: 0.98rem;
+        font-weight: 800;
+        color: #0F172A;
+        font-family: monospace;
+    }
     .result-card {
         border-radius: 14px;
         padding: 1.2rem;
@@ -538,7 +570,51 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ==========================================
-# 4. LOAD DUAL DATASET & DUAL MODEL (WADAH PUTIH + WAJAN)
+# 4. FUNGSI KOLORIMETRI CIELAB (D65 / 2°)
+# ==========================================
+def rgb_to_cielab_array(rgb_arr):
+    """Mengonversi array sRGB shape (..., 3) [0..255] menjadi CIELAB (L*, a*, b*) standar D65."""
+    srgb = np.clip(np.asarray(rgb_arr, dtype=np.float64) / 255.0, 0.0, 1.0)
+    lin = np.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
+
+    # Matriks konversi sRGB linear -> CIE XYZ (D65)
+    M = np.array([
+        [0.4124564, 0.3575761, 0.1804375],
+        [0.2126729, 0.7151522, 0.0721750],
+        [0.0193339, 0.1191920, 0.9503041],
+    ])
+    xyz = lin @ M.T
+
+    # Referensi putih D65
+    xn, yn, zn = 0.95047, 1.00000, 1.08883
+    xyz_n = xyz / np.array([xn, yn, zn])
+
+    eps = 216.0 / 24389.0  # (6/29)^3
+    f = np.where(xyz_n > eps, np.cbrt(xyz_n), (7.787037 * xyz_n) + (16.0 / 116.0))
+
+    L = (116.0 * f[..., 1]) - 16.0
+    a = 500.0 * (f[..., 0] - f[..., 1])
+    b = 200.0 * (f[..., 1] - f[..., 2])
+    return np.stack([L, a, b], axis=-1)
+
+def rgb_to_cielab(r, g, b):
+    lab = rgb_to_cielab_array(np.array([r, g, b], dtype=np.float64))
+    return float(lab[0]), float(lab[1]), float(lab[2])
+
+def compute_delta_e76(lab1, lab2):
+    return float(np.linalg.norm(np.array(lab1) - np.array(lab2)))
+
+def interpret_delta_e(delta_e):
+    if delta_e < 5.0:
+        return "Perubahan warna minimal (sangat dekat dengan minyak baru)"
+    if delta_e < 15.0:
+        return "Perubahan warna ringan-sedang"
+    if delta_e < 35.0:
+        return "Degradasi warna nyata (indikasi oksidasi menengah)"
+    return "Degradasi warna berat / penggelapan ekstrem"
+
+# ==========================================
+# 5. LOAD DUAL DATASET & DUAL MODEL (ANTI-CACHE MACET & SCAN SUBFOLDER)
 # ==========================================
 def train_pipeline_from_df(df):
     X = df[["Pemanasan_Ke", "R", "G", "B"]]
@@ -550,48 +626,91 @@ def train_pipeline_from_df(df):
     pipe.fit(X, y)
     return pipe
 
+def scan_csv_files(base_dir):
+    found = []
+    for root, _, filenames in os.walk(base_dir):
+        if ".git" in root:
+            continue
+        for fn in filenames:
+            if fn.lower().endswith(".csv"):
+                full_path = os.path.join(root, fn)
+                rel_path = os.path.relpath(full_path, base_dir)
+                found.append((rel_path, full_path, os.path.getmtime(full_path)))
+    return tuple(sorted(found))
+
 @st.cache_resource
-def load_all_datasets_and_models():
+def load_all_datasets_and_models(csv_signature):
     base_dir = os.path.dirname(os.path.abspath(__file__))
     resources = {}
 
+    def enrich_df_with_lab(df):
+        df = df.copy()
+        lab_vals = rgb_to_cielab_array(df[["R", "G", "B"]].values)
+        df["L_star"] = np.round(lab_vals[:, 0], 2)
+        df["a_star"] = np.round(lab_vals[:, 1], 2)
+        df["b_star"] = np.round(lab_vals[:, 2], 2)
+        return df
+
     # 1. Dataset & Model Standar (Wadah Putih)
     std_csv_path = os.path.join(base_dir, STANDAR_CSV_FILENAME)
-    std_df = pd.read_csv(std_csv_path)
+    if not os.path.exists(std_csv_path):
+        for rel_p, full_p, _ in csv_signature:
+            if os.path.basename(full_p).strip().lower() == STANDAR_CSV_FILENAME.lower():
+                std_csv_path = full_p
+                break
+
+    std_df = enrich_df_with_lab(pd.read_csv(std_csv_path))
     std_model_path = os.path.join(base_dir, STANDAR_MODEL_FILENAME)
     if os.path.exists(std_model_path):
         loaded_std = joblib.load(std_model_path)
         std_model = loaded_std if isinstance(loaded_std, Pipeline) else train_pipeline_from_df(std_df)
     else:
         std_model = train_pipeline_from_df(std_df)
-    resources["Wadah Putih"] = {"df": std_df, "model": std_model, "csv_name": STANDAR_CSV_FILENAME}
+    resources["Wadah Putih"] = {"df": std_df, "model": std_model, "csv_name": os.path.basename(std_csv_path)}
 
-    # 2. Dataset & Model Wajan (Penggorengan)
-    wajan_csv_path = os.path.join(base_dir, WAJAN_CSV_FILENAME)
-    if os.path.exists(wajan_csv_path):
-        wajan_df = pd.read_csv(wajan_csv_path)
+    # 2. Cari Dataset Wajan di folder utama maupun subfolder
+    wajan_csv_path = None
+    other_csvs = [
+        (rel_p, full_p) for rel_p, full_p, _ in csv_signature
+        if os.path.abspath(full_p) != os.path.abspath(std_csv_path)
+    ]
+
+    for rel_p, full_p in other_csvs:
+        if os.path.basename(full_p).strip().lower() == WAJAN_CSV_FILENAME.lower():
+            wajan_csv_path = full_p
+            break
+    if wajan_csv_path is None:
+        for rel_p, full_p in other_csvs:
+            if "wajan" in os.path.basename(full_p).lower():
+                wajan_csv_path = full_p
+                break
+    if wajan_csv_path is None and len(other_csvs) == 1:
+        wajan_csv_path = other_csvs[0][1]
+
+    if wajan_csv_path is not None:
+        wajan_df = enrich_df_with_lab(pd.read_csv(wajan_csv_path))
         wajan_model_path = os.path.join(base_dir, WAJAN_MODEL_FILENAME)
         if os.path.exists(wajan_model_path):
             loaded_wajan = joblib.load(wajan_model_path)
             wajan_model = loaded_wajan if isinstance(loaded_wajan, Pipeline) else train_pipeline_from_df(wajan_df)
         else:
             wajan_model = train_pipeline_from_df(wajan_df)
-        resources["Wajan"] = {"df": wajan_df, "model": wajan_model, "csv_name": WAJAN_CSV_FILENAME}
+        resources["Wajan"] = {"df": wajan_df, "model": wajan_model, "csv_name": os.path.basename(wajan_csv_path)}
 
     return resources
 
 try:
-    RESOURCES = load_all_datasets_and_models()
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    CSV_SIGNATURE = scan_csv_files(BASE_DIR)
+    RESOURCES = load_all_datasets_and_models(CSV_SIGNATURE)
 except Exception as e:
     st.error(f"Gagal memuat dataset atau model: {e}")
-    st.info(f"Pastikan file '{STANDAR_CSV_FILENAME}' berada satu folder dengan app.py.")
     st.stop()
 
 # ==========================================
-# 5. DETEKTOR SCENE (WAJAN vs WADAH PUTIH) & FUNGSI CITRA
+# 6. DETEKTOR SCENE, EKSTRAKSI CITRA, PREDIKSI & PDF
 # ==========================================
 def detect_photo_scene(pil_img):
-    """Mendeteksi otomatis apakah gambar berupa wajan/penggorengan atau wadah berlatar putih."""
     small = pil_img.copy()
     small.thumbnail((160, 160))
     arr = np.array(small, dtype=np.float32)
@@ -618,7 +737,7 @@ def detect_photo_scene(pil_img):
     dark_border_ratio = float(np.mean(b_lum < 125.0))
     metal_gray_ratio = float(np.mean((b_lum >= 115.0) & (b_lum <= 205.0) & (b_sat < 20.0)))
 
-    oil_mask = (r > b + 10.0) & (r >= g - 5.0) & (lum > 20.0) & (lum < 235.0)
+    oil_mask = (r > b + 6.0) & (r > b * 1.15) & (r >= g - 5.0) & (lum > 12.0) & (lum < 235.0)
     oil_coverage = float(np.mean(oil_mask))
 
     wok_score = 0
@@ -679,7 +798,13 @@ def auto_detect_oil_points(pil_img):
             lum = 0.299 * r + 0.587 * g + 0.114 * b
 
             is_clean, patch_std, edge_energy = check_patch_bubble_or_crumb(patch)
-            is_warm_oil = (r > b + 10.0) and (r >= g - 5.0) and (25.0 < lum < 238.0) and (max(r, g, b) < 248.0)
+            is_warm_oil = (
+                (r > b + 6.0)
+                and (r > b * 1.15)
+                and (r >= g - 5.0)
+                and (12.0 < lum < 238.0)
+                and (max(r, g, b) < 248.0)
+            )
 
             if is_warm_oil and is_clean:
                 raw_candidates.append({
@@ -873,6 +998,7 @@ def pdf_safe(text):
 def build_pdf_report(
     pil_img, pts, pemanasan_ke, scene_label, kalibrasi_label,
     p1, p2, p3, r_avg, g_avg, b_avg,
+    l_val, a_val, b_lab_val, delta_e, rg_ratio, cv_pct,
     prediksi, pesan, estimasi_sisa, prob_pairs
 ):
     pdf = FPDF()
@@ -899,7 +1025,7 @@ def build_pdf_report(
     pdf.set_xy(94, y_img_start)
     pdf.set_font("Helvetica", "B", 12)
     pdf.cell(0, 7, pdf_safe("Ringkasan Pengukuran"), new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", "", 10)
+    pdf.set_font("Helvetica", "", 9.5)
 
     rows_info = [
         f"Mode Dataset        : {scene_label}",
@@ -909,10 +1035,12 @@ def build_pdf_report(
         f"Titik 2 (Tengah)    : R={p2[0]:.1f}, G={p2[1]:.1f}, B={p2[2]:.1f}",
         f"Titik 3 (Bawah)     : R={p3[0]:.1f}, G={p3[1]:.1f}, B={p3[2]:.1f}",
         f"Rata-rata RGB       : R={r_avg:.2f}, G={g_avg:.2f}, B={b_avg:.2f}",
+        f"CIELAB (D65)        : L*={l_val:.2f}, a*={a_val:.2f}, b*={b_lab_val:.2f}",
+        f"Delta E (vs Baru)   : {delta_e:.2f} | Rasio R/G: {rg_ratio:.2f} | CV: {cv_pct:.2f}%",
     ]
     for line in rows_info:
         pdf.set_x(94)
-        pdf.cell(0, 6.2, pdf_safe(line), new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(0, 5.8, pdf_safe(line), new_x="LMARGIN", new_y="NEXT")
 
     pdf.set_y(max(pdf.get_y() + 8, y_img_start + 68))
 
@@ -948,7 +1076,7 @@ def build_pdf_report(
     return bytes(pdf.output())
 
 # ==========================================
-# 6. SESSION STATE
+# 7. SESSION STATE
 # ==========================================
 if "points" not in st.session_state:
     st.session_state["points"] = [p[:] for p in DEFAULT_POINTS]
@@ -964,18 +1092,18 @@ if "saved_test_data" not in st.session_state:
     st.session_state["saved_test_data"] = []
 
 # ==========================================
-# 7. ANTARMUKA PENGGUNA (UI)
+# 8. ANTARMUKA PENGGUNA (UI)
 # ==========================================
 st.markdown("""
 <div class="hero-banner">
     <h1>🫒 PalmOil AI — Deteksi Kualitas Minyak Goreng</h1>
-    <p>Deteksi otomatis foto wajan vs wadah putih, 3 titik sampel warna RGB, &amp; Naive Bayes presisi desimal.</p>
+    <p>Deteksi otomatis wajan vs wadah putih, kolorimetri RGB &amp; CIELAB (L*a*b*, ΔE), &amp; Naive Bayes presisi desimal.</p>
 </div>
 """, unsafe_allow_html=True)
 
 tab_cek, tab_data, tab_panduan = st.tabs([
     "🔍 Cek Kualitas Minyak",
-    "📊 Analisis Data Kaggle",
+    "📊 Analisis Data Kaggle (RGB & CIELAB)",
     "📖 Panduan & Setelan Kamera"
 ])
 
@@ -1072,9 +1200,10 @@ with tab_cek:
                     active_scene = detected
 
                 if active_scene == "Wajan" and "Wajan" not in RESOURCES:
+                    daftar_csv = [rel_p for rel_p, _, _ in CSV_SIGNATURE]
                     st.warning(
-                        f"⚠️ Terdeteksi foto **Wajan**, tetapi file `{WAJAN_CSV_FILENAME}` belum ditemukan di folder GitHub. "
-                        f"Sementara menggunakan dataset standar."
+                        f"⚠️ Terdeteksi foto **Wajan**, tetapi CSV wajan belum terbaca. "
+                        f"File `.csv` yang ditemukan di server: `{daftar_csv}`"
                     )
                     active_scene = "Wadah Putih"
 
@@ -1085,7 +1214,7 @@ with tab_cek:
                 )
 
                 selected_preset = st.selectbox(
-                    "🎛️ Preset Kalibrasi Cepat Kondisi Ruangan:",
+                    "🎛️ Preset Kalibrasi Cepat Kondisi Ruangan / Wajan:",
                     list(LIGHTING_PRESETS.keys()),
                     disabled=use_wb
                 )
@@ -1117,7 +1246,7 @@ with tab_cek:
                 st.session_state["last_file_id"] = None
 
     with col_hasil:
-        st.markdown('<span class="step-badge">HASIL ANALISIS RGB & AI</span>', unsafe_allow_html=True)
+        st.markdown('<span class="step-badge">HASIL ANALISIS RGB, CIELAB & AI</span>', unsafe_allow_html=True)
 
         if pemanasan_ke is not None and uploaded_file is not None:
             active_res = RESOURCES[active_scene]
@@ -1128,7 +1257,7 @@ with tab_cek:
             ikon_scene = "🍳" if active_scene == "Wajan" else "🥣"
             st.markdown(f"""
             <div class="scene-badge">
-                {ikon_scene} <b>Dataset Aktif:</b> {active_scene} &nbsp;|&nbsp; <span style="font-size:0.8em;">({len(df_active)} data training)</span>
+                {ikon_scene} <b>Dataset Aktif:</b> {active_scene} &nbsp;|&nbsp; <span style="font-size:0.8em;">({len(df_active)} data training • {csv_active_name})</span>
             </div>
             """, unsafe_allow_html=True)
 
@@ -1167,10 +1296,33 @@ with tab_cek:
             g_avg = float(np.mean([p1[1], p2[1], p3[1]]))
             b_avg = float(np.mean([p1[2], p2[2], p3[2]]))
 
+            # Hitung CIELAB (D65), Delta E vs minyak baru dataset, Rasio R/G, dan CV% antar 3 titik
+            l_val, a_val, b_lab_val = rgb_to_cielab(r_avg, g_avg, b_avg)
+            min_p = df_active["Pemanasan_Ke"].min()
+            baseline_df = df_active[df_active["Pemanasan_Ke"] == min_p]
+            base_lab = (
+                float(baseline_df["L_star"].mean()),
+                float(baseline_df["a_star"].mean()),
+                float(baseline_df["b_star"].mean()),
+            )
+            delta_e = compute_delta_e76((l_val, a_val, b_lab_val), base_lab)
+            delta_e_desc = interpret_delta_e(delta_e)
+
+            rg_ratio = r_avg / max(g_avg, 1.0)
+            l_pts = [
+                0.299 * p1[0] + 0.587 * p1[1] + 0.114 * p1[2],
+                0.299 * p2[0] + 0.587 * p2[1] + 0.114 * p2[2],
+                0.299 * p3[0] + 0.587 * p3[1] + 0.114 * p3[2],
+            ]
+            cv_pct = (float(np.std(l_pts)) / max(float(np.mean(l_pts)), 1.0)) * 100.0
+
             st.session_state["last_sample"] = {
                 "R": r_avg,
                 "G": g_avg,
                 "B": b_avg,
+                "L_star": l_val,
+                "a_star": a_val,
+                "b_star": b_lab_val,
                 "Pemanasan": pemanasan_ke,
                 "Scene": active_scene
             }
@@ -1196,6 +1348,39 @@ with tab_cek:
                     <div class="swatch-circle" style="background:rgb({int(round(r_avg))},{int(round(g_avg))},{int(round(b_avg))});"></div>
                     <div class="swatch-title">Rata-rata RGB</div>
                     <div class="swatch-rgb"><b>{r_avg:.2f}, {g_avg:.2f}, {b_avg:.2f}</b></div>
+                </div>
+            </div>
+
+            <div class="lab-card">
+                <div style="font-size:0.8rem; font-weight:700; color:#334155;">🔬 Analisis Kolorimetri CIELAB (D65) &amp; Indeks Optik</div>
+                <div class="lab-grid">
+                    <div class="lab-metric">
+                        <div class="lab-label">L* (Kecerahan)</div>
+                        <div class="lab-val">{l_val:.2f}</div>
+                    </div>
+                    <div class="lab-metric">
+                        <div class="lab-label">a* (Hijau-Merah)</div>
+                        <div class="lab-val">{a_val:+.2f}</div>
+                    </div>
+                    <div class="lab-metric">
+                        <div class="lab-label">b* (Biru-Kuning)</div>
+                        <div class="lab-val">{b_lab_val:+.2f}</div>
+                    </div>
+                    <div class="lab-metric">
+                        <div class="lab-label">ΔE (vs Baru)</div>
+                        <div class="lab-val">{delta_e:.2f}</div>
+                    </div>
+                    <div class="lab-metric">
+                        <div class="lab-label">Rasio R/G</div>
+                        <div class="lab-val">{rg_ratio:.2f}</div>
+                    </div>
+                    <div class="lab-metric">
+                        <div class="lab-label">Presisi (CV%)</div>
+                        <div class="lab-val">{cv_pct:.2f}%</div>
+                    </div>
+                </div>
+                <div style="font-size:0.78rem; color:#475569; margin-top:0.55rem;">
+                    <b>Interpretasi ΔE:</b> {delta_e_desc}
                 </div>
             </div>
             """, unsafe_allow_html=True)
@@ -1268,6 +1453,7 @@ with tab_cek:
                 pdf_bytes = build_pdf_report(
                     image, pts, pemanasan_ke, active_scene, kalibrasi_label,
                     p1, p2, p3, r_avg, g_avg, b_avg,
+                    l_val, a_val, b_lab_val, delta_e, rg_ratio, cv_pct,
                     prediksi, pesan, estimasi_sisa, prob_pairs
                 )
                 st.download_button(
@@ -1332,21 +1518,30 @@ with tab_cek:
                 <div style="color: #64748B; font-size: 0.9rem; margin-top: 0.3rem;">
                     1. Isi berapa kali minyak sudah digunakan.<br/>
                     2. Ambil atau unggah foto minyak goreng.<br/>
-                    3. Aplikasi otomatis mendeteksi foto wajan atau wadah putih dan menyesuaikan datasetnya.
+                    3. Sistem akan menghitung RGB, CIELAB (L*a*b*, ΔE), dan klasifikasi Naive Bayes.
                 </div>
             </div>
             """, unsafe_allow_html=True)
 
 # ------------------------------------------
-# TAB 2: ANALISIS & DATASET KAGGLE
+# TAB 2: ANALISIS & DATASET KAGGLE (RGB & CIELAB)
 # ------------------------------------------
 with tab_data:
-    st.subheader("📊 Perbandingan dengan Dataset Training")
-    pilihan_view = st.radio(
-        "Pilih Dataset untuk Ditampilkan:",
-        list(RESOURCES.keys()),
-        horizontal=True
-    )
+    st.subheader("📊 Perbandingan Dataset Training (RGB & CIELAB)")
+    c_tab1, c_tab2 = st.columns(2)
+    with c_tab1:
+        pilihan_view = st.radio(
+            "Pilih Dataset:",
+            list(RESOURCES.keys()),
+            horizontal=True
+        )
+    with c_tab2:
+        ruang_warna = st.radio(
+            "Ruang Warna Grafik 3D:",
+            ["CIELAB (L*, a*, b*)", "RGB (R, G, B)"],
+            horizontal=True
+        )
+
     df_view = RESOURCES[pilihan_view]["df"]
 
     m1, m2, m3 = st.columns(3)
@@ -1354,33 +1549,53 @@ with tab_data:
     m2.metric("Jumlah Batch Sampel", f"{df_view['ID_Sampel'].nunique()} Sampel")
     m3.metric("File Aktif", pilihan_view)
 
-    fig = px.scatter_3d(
-        df_view, x="R", y="G", z="B",
-        color="Kualitas",
-        color_discrete_map={"Layak": "#10B981", "Kurang Layak": "#F59E0B", "Tidak Layak": "#EF4444"},
-        opacity=0.65,
-        hover_data=["Pemanasan_Ke", "ID_Sampel"],
-        title=f"Peta Sebaran Warna RGB — Dataset {pilihan_view}"
-    )
-    if "last_sample" in st.session_state:
-        s = st.session_state["last_sample"]
-        fig.add_scatter3d(
-            x=[s["R"]], y=[s["G"]], z=[s["B"]],
-            mode="markers",
-            marker=dict(size=9, color="#2563EB", symbol="diamond", line=dict(width=2, color="white")),
-            name="Sampel Foto Anda"
+    if "CIELAB" in ruang_warna:
+        fig = px.scatter_3d(
+            df_view, x="a_star", y="b_star", z="L_star",
+            color="Kualitas",
+            color_discrete_map={"Layak": "#10B981", "Kurang Layak": "#F59E0B", "Tidak Layak": "#EF4444"},
+            opacity=0.65,
+            labels={"a_star": "a* (Hijau-Merah)", "b_star": "b* (Biru-Kuning)", "L_star": "L* (Kecerahan)"},
+            hover_data=["Pemanasan_Ke", "ID_Sampel", "R", "G", "B"],
+            title=f"Peta Sebaran CIELAB (L*a*b*) — Dataset {pilihan_view}"
         )
+        if "last_sample" in st.session_state:
+            s = st.session_state["last_sample"]
+            fig.add_scatter3d(
+                x=[s["a_star"]], y=[s["b_star"]], z=[s["L_star"]],
+                mode="markers",
+                marker=dict(size=9, color="#2563EB", symbol="diamond", line=dict(width=2, color="white")),
+                name="Sampel Foto Anda"
+            )
+    else:
+        fig = px.scatter_3d(
+            df_view, x="R", y="G", z="B",
+            color="Kualitas",
+            color_discrete_map={"Layak": "#10B981", "Kurang Layak": "#F59E0B", "Tidak Layak": "#EF4444"},
+            opacity=0.65,
+            hover_data=["Pemanasan_Ke", "ID_Sampel", "L_star", "a_star", "b_star"],
+            title=f"Peta Sebaran RGB — Dataset {pilihan_view}"
+        )
+        if "last_sample" in st.session_state:
+            s = st.session_state["last_sample"]
+            fig.add_scatter3d(
+                x=[s["R"]], y=[s["G"]], z=[s["B"]],
+                mode="markers",
+                marker=dict(size=9, color="#2563EB", symbol="diamond", line=dict(width=2, color="white")),
+                name="Sampel Foto Anda"
+            )
+
     fig.update_layout(margin=dict(l=0, r=0, b=0, t=40), height=480)
     st.plotly_chart(fig, use_container_width=True)
 
-    with st.expander("Lihat Sampel Tabel Dataset Training"):
+    with st.expander("Lihat Sampel Tabel Dataset Training (Termasuk Kolom CIELAB)"):
         st.dataframe(df_view.head(30), use_container_width=True)
 
 # ------------------------------------------
 # TAB 3: PANDUAN & SETELAN KAMERA
 # ------------------------------------------
 with tab_panduan:
-    st.subheader("📖 Panduan Kamera Standar & Pengambilan Foto")
+    st.subheader("📖 Panduan Kamera Standar & Kolorimetri CIELAB")
     p1, p2, p3 = st.columns(3)
     with p1:
         st.markdown("""
@@ -1397,9 +1612,12 @@ with tab_panduan:
     with p2:
         st.markdown("""
         <div class="ui-card">
-            <h4>2. Pemilihan Dataset Otomatis</h4>
+            <h4>2. Makna CIELAB (L*a*b* &amp; ΔE)</h4>
             <p style="font-size:0.88rem; color:#475569;">
-                Aplikasi otomatis membedakan foto <b>Wadah Putih</b> dan foto <b>Langsung di Wajan</b>, lalu mengganti model Naive Bayes sesuai datasetnya.
+                • <b>L*</b>: Kecerahan (0 gelap - 100 terang).<br/>
+                • <b>a*</b>: Hijau (-) ke Merah (+).<br/>
+                • <b>b*</b>: Biru (-) ke Kuning (+).<br/>
+                • <b>ΔE</b>: Besarnya pergeseran warna dibanding minyak baru.
             </p>
         </div>
         """, unsafe_allow_html=True)
@@ -1408,7 +1626,7 @@ with tab_panduan:
         <div class="ui-card">
             <h4>3. Titik Otomatis &amp; Kaca Pembesar</h4>
             <p style="font-size:0.88rem; color:#475569;">
-                Aplikasi otomatis menghindari gelembung &amp; remah gorengan. Jika ingin menggeser <b>T1–T3</b>, kaca pembesar <b>2.5x</b> akan membantu membidik tepat di cairan minyak.
+                Aplikasi otomatis menghindari gelembung &amp; remah gorengan. Untuk wajan teflon hitam, pilih preset <b>🍳 Wajan Gelap / Teflon Hitam</b> di Langkah 3.
             </p>
         </div>
         """, unsafe_allow_html=True)
